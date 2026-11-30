@@ -335,7 +335,7 @@ class BranchDeleteCommand:
         """Executes the delete branch command."""
         vcm = self._citymodel
 
-        if not helper_functions.utils.is_ref_branch(self._branch_name, vcm["versioning"]):
+        if not util.is_ref_branch(self._branch_name, vcm["versioning"]):
             print("Branch '{branch}' does not exist! "
                   "Nothing to do.".format(branch=self._branch_name))
             return
