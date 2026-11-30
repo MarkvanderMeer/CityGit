@@ -84,11 +84,17 @@ def checkout(ref, output, objectid_property, no_objectid):
     REF is a ref to a commit (id, tag or branch name).
     OUTPUT is the path of the output CityJSON."""
     def processor(citymodel):
-        command = cjv_commands.CheckoutCommand(citymodel, ref, output)
-        command.set_objectid_property(objectid_property)
-        if no_objectid:
-            command.set_objectid_property(None)
-        command.execute()
+        version_hash = citymodel.versioning.resolve_ref(ref)
+
+        version = citymodel.versioning.get_version(version_hash)
+
+        mapping = version.all_versioned_objects_mapping
+
+        retrieve = cjv_commands.RetrieveCommand(citymodel, output, mapping)
+
+        retrieve.execute()
+
+        click.echo("\n Storing {output} ...".format(output=output))
     return processor
 
 @cli.command()
@@ -162,7 +168,7 @@ def commit(context, new_version, ref, author, message, output):
                 store.execute()
 
             # Overwriting to ouput file.
-            click.echo("Saving {}...".format(output))
+            click.echo("\n Saving {}...".format(output))
             citymodel.save(output)
     return processor
 

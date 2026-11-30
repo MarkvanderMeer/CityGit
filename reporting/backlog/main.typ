@@ -58,3 +58,23 @@ Note for self: I modified the cjv.py file such that it only deals with top level
 == Monday 23-11
 
 I removed the vertex / indices handler for vcityjson, as it was conflicting with storage. The files stored in local folder are now correctly labeled per hash. They are still overwritten and code can be made more flawless, but that's for another day. In cjv_commands it stores the actual 'added' and 'changed' buildings from the citymodel and not from the file.
+
+== Tuesday 24-11
+
+I investigated how data / objects get added and printed to the vCityJSON. Changed the CommitCommand such that it only shows the cityobjects in the vcityjson which are in the most recent main branch and made sure that it does not overwrite itself constantly. In order to detect change 2 versions get compared, if there is no change the version will not be added to the main branch, but the data was already added to the version object before the empty return statement. 
+
+Made a minor start to the retrieve data from storage and checkout part, but nothing really yet.
+
+== Wednesday 25-11
+
+I was able to decompress files after a while. Need to add a few more tests and understand how it works. I'm able to make a file with all cityjson features. Next step is to convert it back to cityjson, but need to make sure that input is correct.
+
+== Thursday 26-11
+
+Tried to get the properties innformation to load as a separate file. Will use it get correct conversion to cityjson. Sinngle empty line get printed which leads to error, but rewriting of method was succesfull?
+
+== Friday 27-11
+
+Had a meeting with my supervisors who gave me some things to think about and to possibly add. 
+
+Conversion on checkout nearly complete. I've added the properties header to a jsonl file. I think it also works for multiple files. Or at least i've thought about it when there are multiple property headers. In my notebook there is a todo of things to do next. I think i'm on the right track.

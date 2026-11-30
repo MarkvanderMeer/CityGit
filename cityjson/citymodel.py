@@ -4,7 +4,7 @@ import json
 
 min_cityjson = {
     "type": "CityJSON",
-    "version": "1.1",
+    "version": "2.0",
     "extensions": {},
     "metadata": {},
     "CityObjects": {},

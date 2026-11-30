@@ -2,6 +2,8 @@
 
 import json
 import hashlib
+import zlib
+import struct
 
 # Code to have colors at the console output
 from colorama import init, Fore, Back, Style
@@ -289,3 +291,63 @@ def find_root(G, node):
     else:
         root = node
     return root
+
+def compress_header(data):
+    """ Add header to store length of compressed data"""
+
+    compressed = zlib.compress(data)
+
+    # Pack the length of the compressed data as an unsigned 4-byte integer
+    header = struct.pack('I', len(compressed))
+    return header + compressed
+
+def validate_decompression(data):
+    """ Validate the data length using the header before decompression."""
+
+    # Ensure there are at least 4 bytes for the header
+    if len(data) < 4:
+        raise ValueError("Can't contain header")
+
+    # Extract the header and determine the expected length
+    header = data[:4]
+    expected_length = struct.unpack('<I', header)[0]
+    actual_length = len(data) - 4
+
+    # Validate that the data is complete
+    if actual_length != expected_length:
+        raise ValueError(f"Truncated data: expected {expected_length} bytes, got {actual_length}")
+
+    # If valid, decompress the data
+    compressed = data[4:]
+    return zlib.decompress(compressed)
+
+def simulate_compressiong(data):
+    # Simulate a truncated stream by removing some bytes from the end
+    try:
+        decompressed = validate_decompression(data)
+        return decompressed
+    except Exception as e:
+        print("Error during decompression:", e)
+        raise
+
+def decompressioning(data):
+    try:
+        decompressed = validate_decompression(data)
+        # Process the decompressed data
+    except (ValueError, zlib.error) as e:
+        if "Incorrect header check" in str(e):
+            # Handle the error
+            print("Error: Incorrect header check. The compressed data may be corrupted or in the wrong format.")
+        else:
+            # Handle other zlib errors
+            print("Error:", e)
+    return decompressed
+
+def read_data(file_path):
+    with open(file_path, "rb") as f:
+    
+        data = f.read()
+
+        decompressed = decompressioning(data)
+
+    return decompressed

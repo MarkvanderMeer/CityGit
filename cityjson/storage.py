@@ -4,11 +4,9 @@ import abc
 import hashlib
 import subprocess
 import json 
-import zlib
-import sys
 
+import helper_functions.utils as util
 
-# Might remove later
 class Hashable(abc.ABC):
     """Abstract class that represents a hashable object."""
 
@@ -48,9 +46,9 @@ class SequencesToCityJSON:
             self._output_file = output_file
     
     def convert(self):
-        with open(self.output_file, "w") as f:
+        with open(self._output_file, "w") as f:
             subprocess.run(
-                ["cjseq", "collect", str(self.input_file)],
+                ["cjseq", "collect", str(self._input_file)],
                 stdout=f,
                 check=True
             )
@@ -73,30 +71,42 @@ class BlobObject(Hashable):
         self._json = value
 
     @classmethod
-    def split(cls, file):
+    def split(cls, line, properties_hash):
         """Creates the BlobObjects from a CityJSONSequence file."""
 
-        header = json.loads(file.readline())
+        # TODO: what happens with this test?
+        if not line.strip():
+            raise ValueError(f"Invalid CityJSONSequence: empty line.")
 
-        properties = cls(header)
-        properties_hash = properties.hash()
+        feature = json.loads(line)
 
-        encoded = json.dumps(properties.data).encode("utf-8")
-        compressed = zlib.compress(encoded)
-
-        # Yield header first
-        yield compressed, "properties", header
-
-        for line in file:
-            if not line.strip():
-                continue
-
-            feature = json.loads(line)
-            feature["header_hash"] = properties_hash
-
+        # TODO: make this clean, remove code where possible.
+        if properties_hash == "empty":
+            blob = cls(feature)
+            name = "properties"
+            print(feature)
+            hashssss = blob.hash()
+        else:
+            hashssss = properties_hash
+            name = feature["id"]
+            feature["properties_hash"] = properties_hash
             blob = cls(feature)
 
-            encoded = json.dumps(blob.data).encode("utf-8")
-            compressed = zlib.compress(encoded)
+        encoded = json.dumps(blob.data).encode("utf-8")
 
-            yield compressed, feature["id"], feature
+        compressed = util.compress_header(encoded)
+        
+        decompressed = util.simulate_compressiong(compressed)
+        
+        assert encoded == decompressed
+
+        return hashssss, compressed, name, feature
+
+    def write(self, file, data):
+        with open(file, "w") as feature_file:
+            feature_file.write(json.dumps(data, indent=4))
+
+    def write_binary(self, file, data): 
+        with open(file, "wb") as feature_file:
+            feature_file.write(data)
+

@@ -247,8 +247,23 @@ class Version(Hashable):
         return result
 
     @property
-    def versioned_objects_mapping(self) -> Dict[str: 'VersionedCityObject']:
+    def all_versioned_objects_mapping(self) -> Dict[str: 'VersionedCityObject']:
         """Mapping of CityObject id's to versioned city object hashes"""
+
+        objects = self._json["objects"]
+        mapping = {}
+
+        for object, hash in objects.items():
+            if object[-2:] == "-0":
+                continue
+            else:
+                mapping.update({object:hash})
+
+        return mapping
+
+    @property
+    def versioned_objects_mapping(self) -> Dict[str: 'VersionedCityObject']:
+        """Mapping of CityObject id's to versioned city object hashes, only buildings, not building parts."""
         return self._json["objects"]
 
     @property

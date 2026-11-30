@@ -8,12 +8,15 @@ from pathlib import Path
 import networkx as nx
 from colorama import Fore, Style, init
 
-import helper_functions.utils
+import helper_functions.utils as util
 from helper_functions.graph import GraphHistoryLog, History, SimpleHistoryLog
 from cityjson.versioning import VersionedCityJSON, SimpleVersionDiff, VersionedCityObject
 import cityjson.versioning as cjv
 import cityjson.citymodel as cjm
 import cityjson.storage as cjs
+from cjio import cityjson
+import zlib
+import shutil
 
 from deepdiff import DeepDiff, Delta
 
@@ -89,7 +92,7 @@ class CheckoutCommand:
         new_model["vertices"] = cm.data["vertices"]
 
         print("Saving {0}...".format(output_file))
-        helper_functions.utils.save_cityjson(new_model, output_file)
+        util.save_cityjson(new_model, output_file)
         print("Done!")
 
 class DiffCommand:
@@ -141,7 +144,7 @@ class RehashCommand:
         for obj_key, obj in cm.cityobjects.items():
             #TODO Later we'll have to do that first for the second-layer objects
             # and then for first ones
-            new_key = helper_functions.utils.get_hash_of_object(obj)
+            new_key = util.get_hash_of_object(obj)
             print("{newkey} <- {oldkey}".format(newkey=new_key, oldkey=obj_key))
             keypairs[obj_key] = new_key
 
@@ -170,7 +173,7 @@ class RehashCommand:
                     new_parents.append(ver_keypairs[parent.name])
                 version.data["parents"] = new_parents
 
-            new_key = helper_functions.utils.get_hash_of_object(version.data)
+            new_key = util.get_hash_of_object(version.data)
             print("{newkey} <- {oldkey}".format(newkey=new_key, oldkey=ver_key))
 
             new_versions[new_key] = version.data
@@ -209,6 +212,7 @@ class CommitCommand:
         # Take existing citymodel and to be committed citymodel
         
         # TODO: Change deepcopy when change detection algorithm is modified.
+        # TODO: Add vertices to vCityJson output.
         vcm = copy.deepcopy(self._vcitymodel)
         new_citymodel = self._new_citymodel
 
@@ -301,9 +305,9 @@ class BranchCommand:
         """Executes the branch command."""
         vcm = self._citymodel
 
-        version = helper_functions.utils.find_version_from_ref(self._ref, vcm["versioning"])
+        version = util.find_version_from_ref(self._ref, vcm["versioning"])
 
-        if helper_functions.utils.is_ref_branch(self._branch_name, vcm["versioning"]):
+        if util.is_ref_branch(self._branch_name, vcm["versioning"]):
             print("Branch '{branch}' already exists! "
                   "Nothing to do.".format(branch=self._branch_name))
             return
@@ -531,8 +535,27 @@ class StoreCommand:
         # Splits all CityJSONSequence features into separate files
         with open(test_path + "l", "r", encoding="utf-8") as f:
 
+            empty_hash = "empty"
+
+            first_line = f.readline()
+
+            blob = cjs.BlobObject(data=json.loads(first_line))
+
+            properties_hash, compressed, name, header = blob.split(first_line, empty_hash)
+
+            out_file = output_dir / f"{name}.jsonl"
+            out_file_binary = output_dir / f"{properties_hash}.blob"
+
+            blob.write(file=out_file, data=header)
+            blob.write_binary(file=out_file_binary, data=compressed)
+
+            print("Writing {name} to ---> {blob_file}".format(name=name,
+                                                              blob_file=out_file_binary))
+
             # Iterate over hash name and compressions
-            for compressed, name, feature in cjs.BlobObject.split(f):
+            for line in f:
+
+                _, compressed, name, feature = blob.split(line, properties_hash)
 
                 if name in cm.cityobjects.keys():
 
@@ -541,26 +564,117 @@ class StoreCommand:
                     # Prevent overwriting
                     if not Path(f"{output_dir}/{hash_id_new}.jsonl").exists():
 
-                        with open(f"{output_dir}/{hash_id_new}.jsonl", "wb") as feature_file:
-                            feature_file.write(compressed)
+                        out_file = output_dir / f"{name}.json"
+                        out_file_binary = output_dir / f"{hash_id_new}.blob"
+            
+                        blob.write(out_file, feature)
+                        blob.write_binary(out_file_binary, compressed)
+                        print("Writing {name} to ---> {blob_file}".format(name=name,
+                                                                        blob_file=out_file_binary))
 
-                        with open(f"{output_dir}/{name}.jsonl", "w") as feature_file:
-                            feature_file.write(json.dumps(feature, indent=4))
-
-                    #file_bytes = output_dir / (hash_id + ".json")
-                    #print(f"File size of{file_bytes} is {file_bytes.stat().st_size} bytes")
-
-                    #file = output_dir / (name + ".json")
-                    #print(f"File size of{file} is {file.stat().st_size} bytes")
-                    #print(f"Reducing file size by {file_bytes.stat().st_size / file.stat().st_size}% \n")
 
 class RetrieveCommand:
     """Class that implements retrieving versioned cityobjects from local storage."""
 
-    def __init__(self, intput_file):
-        self._input_file = input_file
+    def __init__(self, citymodel, output_file, mapping):
+        self._citymodel = citymodel
+        self._output_file = output_file
+        self._mapping = mapping
 
+    def execute(self):
 
-    def execute():
+        path = Path("datasets/buildings/features")
+        temp_path = Path("datasets/buildings/temporary")
+        temp_path_2 = Path("datasets/buildings/temporary2")
+        output = Path(self._output_file)
 
-        return 
+        # Make output dir for new features
+        temp_path.mkdir(parents=True, exist_ok=True)
+        temp_path_2.mkdir(parents=True, exist_ok=True)
+
+        properties_hashes = []
+        
+        for building, hash in self._mapping.items():
+
+            file_path = path / f"{hash}.blob"
+
+            decompressed = util.read_data(file_path)
+
+            json_object_str = decompressed.decode("utf-8")
+
+            json_object = json.loads(json_object_str)
+
+            properties_hash = json_object["properties_hash"]
+
+            property_path = temp_path / f"{properties_hash}.jsonl"
+
+            # Create separate output file per property
+            if properties_hash not in properties_hashes:
+                properties_hashes.append(properties_hash)
+
+                file_path = path / f"{properties_hash}.blob"
+
+                property_object = util.read_data(file_path)
+
+                json_property = property_object.decode("utf-8")
+
+                with open(property_path, "w") as f:
+                    f.write(json_property + "\n")
+                
+                print(f"New property file written at {property_path}")
+
+            with open(property_path, "a") as f:
+                    f.write(json_object_str + "\n")
+            print(f"Written file {building} & {hash}")
+
+        #TODO: Delete temp dir after info is loaded.
+
+        for property_hash in properties_hashes:
+
+            file_path = temp_path / property_hash
+
+            file_path_2 = temp_path_2 / properties_hash
+
+            input = (file_path).with_suffix(".jsonl")
+
+            temp_output = (file_path_2).with_suffix(".json")
+
+            print("input location {input}".format(input=input))
+            print("output location {temp_output}".format(temp_output=temp_output))
+
+            cjseq = cjs.SequencesToCityJSON(
+                input_file = input, 
+                output_file = temp_output
+            )
+            cjseq.convert()
+
+            print("Succesfully converted {jsonl} to {json}!".format(jsonl=file_path,
+                                                                    json=temp_output))
+
+        files = sorted(temp_path_2.glob("*.json"))  
+        print(files[0])
+
+        # Merge results if needed
+        if len(properties_hashes) > 1:
+            
+            while len(files) > 1:
+
+                file1 = files[0]
+                file2 = files[1]
+
+                with open(file1, "r") as f:
+                    cm1 = cityjson.reader(f)
+
+                with open(file2, "r") as f:
+                    cm2 = cityjson.reader(f)
+
+                cm1.merge([cm2])
+
+                print("Succesfully merged cm1 and cm2")
+
+                files = sorted(temp_path.glob("*.json"))
+
+        new_path = files[0].rename(files[0].with_name(output.name))
+
+        output.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(new_path, output.parent)
