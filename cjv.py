@@ -1,11 +1,9 @@
 """Main module that defines the cjv command-line logic."""
 import click
-import os
-import sys
+from pathlib import Path
 
 import cjv_commands
 from cityjson.citymodel import CityJSON
-from cityjson.versioning import VersionedCityJSON
 
 
 class PerCommandArgWantSubCmdHelp(click.Argument):
@@ -27,34 +25,51 @@ class PerCommandArgWantSubCmdHelp(click.Argument):
             ctx, opts, args)
 
 @click.group()
-@click.argument('v_cityjson', cls=PerCommandArgWantSubCmdHelp)
 @click.pass_context
-def cli(context, v_cityjson):
-    """A tool to create and manipulate versioned CityJSON
-    files.
-
-    V_CITYJSON can be either a versioned CityJSON file or the word 'init'.
+def cli(ctx):
+    """
+    A tool for versioning 3D city models.
     """
 
-    context.obj = {"filename": v_cityjson}
+    root = Path.cwd()
+    repository = root / ".cjv"
 
-@cli.result_callback()
-def process_pipeline(processor, v_cityjson):
-    """Process the input versioned CityJSON file."""
-    if v_cityjson == "init":
-        citymodel = VersionedCityJSON()
-    else:
-        if not os.path.isfile(v_cityjson):
-            click.secho("ERROR: This file does not exist!", fg="red")
-            sys.exit()
-        citymodel = VersionedCityJSON.from_file(v_cityjson)
+    if ctx.invoked_subcommand != "init":
+        if not repository.is_dir():
+            raise click.ClickException(
+                "Not a CJV repository. Run 'cjv init' first."
+            )
 
-    if "versioning" not in citymodel:
-        click.secho("The file provided is not a versioned CityJSON!", fg="red")
-        sys.exit()
+    ctx.obj = {
+        "root": root,
+        "repository": repository,
+        "objects": repository / "objects",
+        "refs": repository / "refs", # https://git-scm.com/book/en/v2/Git-Internals-Git-References
+        "HEAD": repository / "HEAD"
+    }
 
-    processor(citymodel)
+@cli.command()
+@click.pass_context
+def init(ctx):
+    """
+    Initialise a new repository.
+    """
 
+    repository = ctx.obj["repository"]
+
+    if repository.exists():
+        raise click.ClickException( "A repository already exists.")
+
+    repository.mkdir()
+
+    (repository / "objects").mkdir()
+    (repository / "refs" / "heads").mkdir(parents=True)
+    (repository / "HEAD").write_text("ref: refs/heads/main\n",encoding="utf-8")
+
+    click.echo(f"Initialised repository in {repository}")
+
+
+# Rewrite
 @cli.command()
 @click.argument('refs', nargs=-1)
 @click.option('--graph', is_flag=True, help='show history as graph')
@@ -72,30 +87,29 @@ def log(refs, graph):
 
 @cli.command()
 @click.argument('ref')
-@click.argument('output')
-@click.option('--objectid_property',
-              default='cityobject_id',
-              show_default=True,
-              help='property name of the original city object id')
-@click.option('--no_objectid', is_flag=True)
-def checkout(ref, output, objectid_property, no_objectid):
-    """Extract a version from a specific commit.
+@click.pass_context
+def checkout(ctx, ref):
+    """
+    Extract a version from a specific commit.
 
-    REF is a ref to a commit (id, tag or branch name).
-    OUTPUT is the path of the output CityJSON."""
-    def processor(citymodel):
-        version_hash = citymodel.versioning.resolve_ref(ref)
+    REF: is a ref to a commit (id, tag or branch name).
+    """
 
-        version = citymodel.versioning.get_version(version_hash)
+    output = ctx.obj["root"]
 
-        mapping = version.all_versioned_objects_mapping
+    versioning = ctx.obj["versioning"]
 
-        retrieve = cjv_commands.RetrieveCommand(citymodel, output, mapping)
+    version_hash = versioning.resolve_ref(ref)
 
-        retrieve.execute()
+    version = versioning.get_version(version_hash)
 
-        click.echo("\n Storing {output} ...".format(output=output))
-    return processor
+    mapping = version.all_versioned_objects_mapping
+
+    retrieve = cjv_commands.RetrieveCommand(output, mapping)
+
+    retrieve.execute()
+
+    click.echo("\n Storing {output} ...".format(output=output))
 
 @cli.command()
 @click.argument('dest_ref')
@@ -120,17 +134,37 @@ def rehash(context, output):
     return processor
 
 @cli.command()
+@click.argument("filename", type=click.Path(exists=True))
+@click.pass_context
+def add(ctx, filename):
+    """Add a CityJSON file to the staging area ."""
+
+    repository = ctx.obj["repository"]
+
+    if not repository.is_dir():
+        raise click.ClickException(
+            "Not a CJV repository. Run 'cjv init' first."
+        )
+
+    object_folder = repository / "objects"
+
+    # Process and store the buildings here
+
+
+@cli.command()
 @click.argument('new_version')
-@click.argument('ref', required=False, default='main')
 @click.option('-a', '--author', prompt='Provide your name', help='name of the author')
 @click.option('-m', '--message', help='decsription of the changes')
-@click.option('-o', '--output')
 @click.pass_context
-def commit(context, new_version, ref, author, message, output):
-    """Add a new version to the history based on the NEW_VERSION CityJSON file.
+def commit(ctx, new_version, author, message):
     """
-    if output is None:
-        output = context.obj["filename"]
+    Commit a new version to CityGit based on the NEW_VERSION file.
+
+    NEW_VERSION: New buildings to be added to VCS
+    AUTHOR: Author is commit 
+    MESSAGE: Message of commit
+    """
+
     if message is None:
         message = click.edit('Write your message here')
         if message is None:
@@ -138,39 +172,41 @@ def commit(context, new_version, ref, author, message, output):
             quit()
     new_citymodel = CityJSON.from_file(new_version)
 
-    # citymodel = vCityJSON
-    def processor(citymodel):
-        command = cjv_commands.CommitCommand(citymodel,
-                                         new_citymodel,
-                                         ref,
-                                         author,
-                                         message)
-        
-        # New version is committed, changes get return as result
-        diff_results = command.execute()
+    head = ctx.obj["HEAD"] # HEAD file
+    objects = ctx.obj["objects"] # storage location
 
-        # Only save / store when change occurs.
-        if diff_results is not None:
+    branch = head.read_text().strip().removeprefix("ref: refs/heads/") # 'main'
 
-            # Only add new or changed buildings to storage 
-            if len(diff_results.added) + len(diff_results.changed) > 0:
+    refs = ctx.obj["refs"] # refs dir
+    branch_path = refs / "heads" / branch # Path to commit message
 
-                version_hash = citymodel.versioning.resolve_ref(ref)
+    commit_hash = (
+        branch_path.read_text().strip() 
+        if branch_path.exists() # First commit
+        else None
+    )
 
-                version = citymodel.versioning.get_version(version_hash)
-                
-                mapping = version.versioned_objects_mapping
-            
-                store = cjv_commands.StoreCommand(new_citymodel, 
-                                             diff_results, 
-                                             new_version,
-                                             mapping)
-                store.execute()
+    command = cjv_commands.CommitCommand(commit_hash,
+                                        new_citymodel,
+                                        objects,
+                                        author,
+                                        message)
+    
+    # New version is committed, changes get return as result
+    version, diff_results = command.execute()
 
-            # Overwriting to ouput file.
-            click.echo("\n Saving {}...".format(output))
-            citymodel.save(output)
-    return processor
+    if diff_results is not None:
+        if len(diff_results.added) + len(diff_results.removed) + len(diff_results.changed) > 0:
+
+            store = cjv_commands.StoreCommand(new_citymodel, 
+                                            diff_results, 
+                                            objects,
+                                            version)
+            commit_name = store.execute()
+
+        # Overwriting to ouput file.
+        branch_path.write_text(f"{commit_name}\n")
+        click.echo(f"\n Saving commit...{commit_name}")
 
 def print_branches(ctx, param, value):
     """Lists the branches available in the file"""

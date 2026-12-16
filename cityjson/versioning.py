@@ -4,25 +4,15 @@ import abc
 import datetime
 import hashlib
 import json
+import jsonpatch
 from typing import Dict, List
-
+from scipy.spatial import cKDTree
 from colorama import Fore, Style
-from cityjson.citymodel import CityJSON, CityObject
 
-empty_vcityjson = {
-    "type": "CityJSON",
-    "version": "1.0",
-    "CityObjects": {
-    },
-    "versioning": {
-        "versions": {},
-        "tags": {},
-        "branches": {}
-    },
-    "vertices": [],
-    "appearance": {},
-    "geometry-templates": {}
-}
+from cityjson.citymodel import CityJSON, CityObject
+from cityjson.storage import CommitObject
+
+import helper_functions.utils as util
 
 class Hashable(abc.ABC):
     """Abstract class that represents a hashable object."""
@@ -40,124 +30,12 @@ class Hashable(abc.ABC):
 
         return m.hexdigest()
 
-class VersionedCityJSON(CityJSON):
-    """Class that represents a versioned CityJSON file."""
-
-    def __init__(self, data: dict = None):
-
-        # Init commit creates an empty vcityjson
-        if data is None:
-            self._citymodel = empty_vcityjson.copy()
-        # Calls parent class CityJSON and retrieve its init data
-        else:
-            super(VersionedCityJSON, self).__init__(data)
-
-    @property
-    def versioning(self):
-        """Returns the versioning aspect of CityJSON"""
-        return Versioning(self, self._citymodel["versioning"])
-
-    def __repr__(self):
-        return str(self._citymodel)
-
-class Versioning:
-    """Class that represents the versioning aspect of a CityJSON file."""
-
-    def __init__(self, citymodel, data: dict = None):
-        self._citymodel = citymodel
-        if data is None:
-            self._json = {
-                "versions": {},
-                "branches": {},
-                "tags": {}
-            }
-        else:
-            self._json = data
-
-    @property
-    def citymodel(self) -> 'VersionedCityJSON':
-        """Returns the citymodel."""
-        return self._citymodel
-
-    @property
-    def data(self):
-        """Returns the original json data."""
-        return self._json
-
-    @data.setter
-    def data(self, value):
-        """Updates the json data."""
-        self._json = value
-
-    def resolve_ref(self, ref):
-        """Returns the version name for the given ref."""
-        candidates = [s for s in self.versions if s.startswith(ref)]
-        if len(candidates) > 1:
-            raise KeyError("{ref} is ambiguoush. Try with more characters!")
-        if len(candidates) == 1:
-            return candidates[0]
-
-        if ref in self._json["branches"]:
-            return self._json["branches"][ref]
-
-        if ref in self._json["tags"]:
-            return self._json["tags"][ref]
-
-        raise KeyError(f"Ref '{ref}' does not exist.")
-
-    def is_branch(self, ref):
-        """Returns True if the ref is a branch."""
-        return ref in self._json["branches"]
-
-    def get_version(self, ref):
-        """Returns the version for the given ref."""
-        return self.versions[self.resolve_ref(ref)]
-
-    @property
-    def versions(self) -> Dict[str, 'Version']:
-        """Returns a dictionary of versions."""
-        versions = {k : Version(self, j, k)
-                    for k, j
-                    in self._json["versions"].items()}
-        return versions
-
-    def add_version(self, new_version: 'Version'):
-        """Adds version to the city model."""
-        if new_version.name is None:
-            new_version.name = new_version.hash()
-        self._json["versions"][new_version.name] = new_version.data
-
-    @property
-    def branches(self) -> Dict[str, 'Version']:
-        """Returns a dictionary of branches."""
-        branches = {k : self.versions[j]
-                    for k, j
-                    in self._json["branches"].items()}
-        return branches
-
-    def set_branch(self, branch_name: str, version: 'Version'):
-        """Sets the branch to a specific version."""
-        self._json["branches"][branch_name] = version.name
-
-    @property
-    def tags(self) -> Dict[str, 'Version']:
-        """Returns a dictionary of tags."""
-        tags = {k : self.versions[j]
-                for k, j
-                in self._json["tags"].items()}
-        return tags
-
-    def __repr__(self):
-        return str(self._json)
-
 class Version(Hashable):
-    """Class that represent a CityJSON version."""
+    """Class that represent a version."""
 
     def __init__(self,
-                 versioning: 'Versioning',
-                 data: dict = None,
+                 data: dict = None, # author, date, message, parent
                  version_name: str = None):
-        self._versioning = versioning
         self._date_format = "%Y-%m-%dT%H:%M:%S.%fZ"
         if data is None:
             self._json = {
@@ -169,9 +47,10 @@ class Version(Hashable):
             self._json = data
 
         if version_name is None:
-            self._version_name = self.hash
+            self._version_name = self.hash()
         else:
             self._version_name = version_name
+        self._citymodel = CityJSON()
 
     @property
     def name(self):
@@ -182,6 +61,11 @@ class Version(Hashable):
     def name(self, value):
         """Updates the id of this version."""
         self._version_name = value
+
+    @property
+    def parent(self):
+        """Returns the parent of this version"""
+        return self._json["parents"]
 
     @property
     def author(self):
@@ -213,16 +97,7 @@ class Version(Hashable):
         """Updates the date and time of this version."""
         self._json["date"] = value.strftime(self._date_format)
 
-    @property
-    def parents(self) -> List['Version']:
-        """Returns the id of the parent(s) version(s)."""
-        if self.has_parents():
-            return [self._versioning.versions[v]
-                    for v in self._json["parents"]]
-
-        return []
-
-    def add_parent(self, value: 'Version'):
+    def add_parent(self, value: 'CommitObject'):
         """Adds a parent version to this version."""
         if "parents" not in self._json:
             self._json["parents"] = [value.name]
@@ -232,73 +107,72 @@ class Version(Hashable):
     @property
     def versioned_objects(self) -> List['VersionedCityObject']:
         """Returns a list of versioned city objects."""
-        cm = self._versioning.citymodel
 
         result = []
         for obj_id, vobj_id in self._json["objects"].items():
-            if vobj_id not in cm.cityobjects:
+            if vobj_id not in self._json["objects"].values():
                 print("  Object '%s' not found! Skipping..." % vobj_id)
                 continue
 
-            obj = CityObject(cm.cityobjects[vobj_id].data, obj_id)
+            obj = CityObject(self._citymodel.cityobjects[vobj_id].data, obj_id)
             vobj = VersionedCityObject(obj, vobj_id)
             result.append(vobj)
 
         return result
 
     @property
-    def all_versioned_objects_mapping(self) -> Dict[str: 'VersionedCityObject']:
-        """Mapping of CityObject id's to versioned city object hashes"""
-
-        objects = self._json["objects"]
-        mapping = {}
-
-        for object, hash in objects.items():
-            if object[-2:] == "-0":
-                continue
-            else:
-                mapping.update({object:hash})
-
-        return mapping
+    def remap_versioned_objects(self) -> Dict[str: 'VersionedCityObject']:
+        """Remapping the children names to parent hashes"""
+        self._json["objects"] = {
+            key: self._json["objects"].get(value, value)
+            for key, value in self._json["objects"].items()
+        }
 
     @property
     def versioned_objects_mapping(self) -> Dict[str: 'VersionedCityObject']:
         """Mapping of CityObject id's to versioned city object hashes, only buildings, not building parts."""
         return self._json["objects"]
 
-    @property
-    def start_empty(self):
-        """Remove all cityobject from vCityJSON"""
-        self._versioning.citymodel["CityObjects"].clear()
-
     def add_cityobject(self, value: 'VersionedCityObject'):
         """Adds the provided versioned city object to the version."""
-        self._json["objects"][value.original_cityobject.name] = value.name
 
-        cm = self._versioning.citymodel["CityObjects"]
-        cm[value.name] = value.original_cityobject.data
+        if value.has_parents:
+            self._json["objects"][value.original_cityobject.name] = value.parent
+        else: 
+            self._json["objects"][value.original_cityobject.name] = value.name
+
+        self._citymodel.cityobjects[value.name] = value.original_cityobject
 
     def has_parents(self):
         """Returns 'True' if the version has parents, otherwise 'False'."""
         return "parents" in self._json
 
-    @property
-    def branches(self):
-        """Returns the list of branch names that link to this version."""
-        result = [branch_name
-                  for branch_name, version in self._versioning.branches.items()
-                  if version.name == self._version_name]
+    #@property
+        #def parents(self) -> List['Version']:
+        #    """Returns the id of the parent(s) version(s)."""
+        #    if self.has_parents():
+        #        return [self._versioning.versions[v]
+        #                for v in self._json["parents"]]
+        #
+        #    return []
+    
+    # @property
+    #def branches(self):
+    #    """Returns the list of branch names that link to this version."""
+    #    result = [branch_name
+    #              for branch_name, version in self._versioning.branches.items()
+    #              if version.name == self._version_name]
+    #
+    #    return result
 
-        return result
-
-    @property
-    def tags(self):
-        """Returns the list of tag names that link to this version."""
-        result = [tag_name
-                  for tag_name, version in self._versioning.tags.items()
-                  if version.name == self._version_name]
-
-        return result
+    #@property
+    #def tags(self):
+    #    """Returns the list of tag names that link to this version."""
+    #    result = [tag_name
+    #              for tag_name, version in self._versioning.tags.items()
+    #              if version.name == self._version_name]
+    #
+    #    return result
 
     @property
     def data(self):
@@ -338,6 +212,19 @@ class VersionedCityObject(Hashable):
         return self._cityobject
 
     @property
+    def parent(self):
+        return self._cityobject.data["parents"][0]
+
+    @property
+    def children(self):
+        return self._cityobject.data["children"]
+
+    @property
+    def has_parents(self):
+        """Returns 'True' if the CityObject has parents, otherwise 'False'."""
+        return "parents" in self._cityobject.data
+
+    @property
     def data(self):
         return self._cityobject.data
 
@@ -346,11 +233,88 @@ class VersionedCityObject(Hashable):
         """Returns the name of the city object."""
         return self._name
 
+class ChangeDetection:
+    """Class that implements the change detection algorithm"""
+
+    def __init__(self, source, dest, source_map, dest_map, header, objects):
+        self._source = source #old 
+        self._dest = dest #new
+        self._source_map = source_map
+        self._dest_map = dest_map
+        self._header = header
+        self._objects = objects
+
+    def geometry_changes(self):
+
+        source = self._source #old
+        dest = self._dest #new
+        source_map = self._source_map
+        dest_map = self._dest_map
+        header = self._header
+
+        result = VersionsDiffResult()
+        
+        # Added keys
+        new_keys = dest.keys() - source.keys()
+        for new_key in new_keys:
+            result.added[new_key] = dest_map[new_key]
+
+        # Removed keys
+        removed_keys = source.keys() - dest.keys()
+        for removed_key in removed_keys:
+            result.removed[removed_key] = source_map[removed_key]
+
+        properties = {}
+
+        # Keys present in both dictionaries
+        common_keys = source.keys() & dest.keys()
+
+        for common_key in common_keys:
+            meta = source[common_key]["properties_hash"] #String
+            if meta not in properties:
+                #TODO Depuclication!
+                sub_dir, file = util.dir_naming(meta)         
+                file_path = self._objects / sub_dir / file
+                property = util.read_data(file_path)
+                property = property.decode("utf-8")
+                property = json.loads(property)
+                properties[meta] = property
+
+            # world coordinates source
+            vertices_source = util.world_vertices(source[common_key], header)
+            vertices_dest = util.world_vertices(dest[common_key], properties[meta])
+
+            # For each vertex in A, find the nearest vertex in B, and vice versa.
+            distances_a_to_b, _ = cKDTree(vertices_dest).query(vertices_source)
+            distances_b_to_a, _ = cKDTree(vertices_source).query(vertices_dest)
+    
+            dist = max(distances_a_to_b.max(), distances_b_to_a.max())
+
+            # Value might change later
+            if dist > 5:
+                result.changed[common_key] = {
+                    "source": source_map[common_key],
+                    "dest": dest_map[common_key]
+                }
+            else:
+                result.unchanged[common_key] = source_map[common_key]
+
+        return result
+
+    def attribute_change(self):
+
+        source = self._source_citymodel
+        dest = self._dest_citymodel
+
+        patch = jsonpatch.make_patch(source, dest)
+        return patch
+
+
 class SimpleVersionDiff:
     """Class that implements the calculation of a diff of two versions."""
 
-    def __init__(self, source_version: 'Version', dest_version: 'Version'):
-        self._source_version = source_version
+    def __init__(self, source_mapping, dest_version: 'Version'):
+        self._source_version = source_mapping
         self._dest_version = dest_version
         self._result = VersionsDiffResult()
 
@@ -399,6 +363,20 @@ class SimpleVersionDiff:
         
         return result
 
+    def hardcode_compute(self) -> 'VersionsDiffResult':
+        """Returns a hardcoded diff for testing purposes."""
+
+        result = VersionsDiffResult()
+
+        result.added["NL.IMBAG.Pand.0756100000005855"] = "3805f342e606dc0d480c26e566c4abdb9834e088"
+        result.added["NL.IMBAG.Pand.0756100000004231"] = "44bd298855c7ab91c7100dfa1be479979a7545d3"
+
+        #result.removed["building_3"] = "old_hash_3"
+
+        #result.unchanged["building_4"] = "existing_hash_4"
+
+        return result
+
 class VersionsDiffResult:
     """Class that represents a versions' diff result."""
 
@@ -415,26 +393,26 @@ class VersionsDiffResult:
         if len(self.changed) > 0:
             print("{color}".format(color=Fore.BLUE), end='')
             for obj_name, objs in self.changed.items():
-                old_hash = trim_string(objs["source"].name)
-                new_hash = trim_string(objs["dest"].name)
+                old_hash = trim_string(objs["source"])
+                new_hash = trim_string(objs["dest"])
                 print(f"\tchanged: {obj_name} ({old_hash} -> {new_hash})")
 
         if len(self.added) > 0:
             print("{color}".format(color=Fore.GREEN), end='')
             for obj_name, obj in self.added.items():
                 print("\tadded: {id} ({hash})"
-                      .format(id=obj_name, hash=trim_string(obj.name)))
+                      .format(id=obj_name, hash=trim_string(obj)))
         if len(self.removed) > 0:
             print("{color}".format(color=Fore.RED), end='')
             for obj_name, obj in self.removed.items():
                 print("\tremoved: {id} ({hash})"
-                      .format(id=obj_name, hash=trim_string(obj.name)))
+                      .format(id=obj_name, hash=trim_string(obj)))
 
         if len(self.unchanged) > 0:
             print("{color}".format(color=Fore.YELLOW), end='')
             for obj_name, obj in self.unchanged.items():
                 print("\tunchanged: {id} ({hash})"
-                        .format(id=obj_name, hash=trim_string(obj.name)))
+                        .format(id=obj_name, hash=trim_string(obj)))
 
 def trim_string(text, width=15, suffix=".."):
     """Trims a string at the given width."""

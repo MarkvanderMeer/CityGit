@@ -2,22 +2,20 @@
 
 import datetime
 import json
-import copy
+import shutil
 from pathlib import Path
 
 import networkx as nx
 from colorama import Fore, Style, init
 
-import helper_functions.utils as util
-from helper_functions.graph import GraphHistoryLog, History, SimpleHistoryLog
-from cityjson.versioning import VersionedCityJSON, SimpleVersionDiff, VersionedCityObject
 import cityjson.versioning as cjv
 import cityjson.citymodel as cjm
 import cityjson.storage as cjs
-from cjio import cityjson
-import zlib
-import shutil
+import helper_functions.utils as util
+#from helper_functions.graph import GraphHistoryLog, History, SimpleHistoryLog
+#from cityjson.versioning import VersionedCityJSON, SimpleVersionDiff, VersionedCityObject
 
+from cjio import cityjson
 from deepdiff import DeepDiff, Delta
 
 init()
@@ -25,8 +23,8 @@ init()
 class LogCommand:
     """Class that implements the log command."""
 
-    def __init__(self, citymodel: 'VersionedCityJSON', refs, graph=False):
-        self._citymodel = citymodel
+    def __init__(self, repository, refs, graph=False):
+        self._repo = repository
         self._refs = refs
         self._graph = graph
 
@@ -37,7 +35,7 @@ class LogCommand:
     def execute(self):
         """Executes the log command, printing the graph of history."""
 
-        version_count = len(self._citymodel.versioning.versions)
+        version_count = len(self._repository.versioning.versions)
         if version_count > 0:
             print("Found {}{}{} versions.\n".format(Fore.GREEN,
                                                     version_count,
@@ -56,44 +54,6 @@ class LogCommand:
             logger = SimpleHistoryLog(history)
 
         logger.print_all()
-
-class CheckoutCommand:
-    """Class that implements the checkout command."""
-
-    def __init__(self, citymodel: 'VersionedCityJSON', version_name, output_file):
-        self._citymodel = citymodel
-        self._version = version_name
-        self._output = output_file
-        self._objectid_property = "cityobject_id"
-
-    def set_objectid_property(self, property_name):
-        """Updates the property that represents the original object's name."""
-        self._objectid_property = property_name
-
-    def execute(self):
-        """Executes the checkout command."""
-        cm = self._citymodel
-        ref = self._version
-        output_file = self._output
-
-        try:
-            version = cm.versioning.get_version(ref)
-        except KeyError:
-            print("Oh no! '{}' does not exist...".format(version.name))
-            quit()
-
-        new_model = cjm.min_cityjson.copy()
-        print("Extracting version '%s'..." % version.name)
-        new_objects = version.versioned_objects
-
-        new_model["CityObjects"] = {obj.original_cityobject.name:
-                                    obj.original_cityobject.data
-                                    for obj in new_objects}
-        new_model["vertices"] = cm.data["vertices"]
-
-        print("Saving {0}...".format(output_file))
-        util.save_cityjson(new_model, output_file)
-        print("Done!")
 
 class DiffCommand:
     """Class that implements the diff command."""
@@ -199,32 +159,40 @@ class RehashCommand:
 class CommitCommand:
     """Class that implements the commit command."""
 
-    def __init__(self, vcitymodel: 'VersionedCityJSON', new_citymodel, ref, author, message):
-        self._vcitymodel = vcitymodel
+    # TODO: Check usage of each variable and see if its possible to remove / merge lines or variables
+
+    def __init__(self, parent_commit, new_citymodel,objects, author, message):
+        self._commit = parent_commit
         self._new_citymodel = new_citymodel
-        self._ref = ref
+        self._path = objects
         self._author = author
         self._message = message
 
     def execute(self):
-        """Executes the commit command"""
 
-        # Take existing citymodel and to be committed citymodel
-        
-        # TODO: Change deepcopy when change detection algorithm is modified.
-        # TODO: Add vertices to vCityJson output.
-        vcm = copy.deepcopy(self._vcitymodel)
+        parent_commit = self._commit
         new_citymodel = self._new_citymodel
 
-        # Update parent id to current citymodel, except if 'init commit'
-        parent_versionid = None
-        if len(vcm.versioning.versions) > 0:
-            parent_versionid = vcm.versioning.resolve_ref(self._ref)
+        new_version = cjv.Version()
 
-        # Create version object
-        new_version = cjv.Version(vcm.versioning)
+        retrieval = RetrieveCommand(self._path)
+        parent_commit = retrieval.commit(parent_commit)
+        old_citymodel = []
+        
+        if parent_commit is not None:
+            for blob_name in parent_commit.data["objects"].values():
+                print("blob_name", blob_name)
+                blob = retrieval.blob_cd(blob_name)
+                old_citymodel.append(blob)
 
-        # Set version info
+        if len(parent_commit.name) != 0: 
+            parent_mapping = parent_commit.data
+            # Give version a parent
+            new_version.add_parent(parent_commit)
+        else:
+            parent_mapping = {}
+
+        # Set new version info
         new_version.author = self._author
         new_version.date = datetime.datetime.now()
         new_version.message = self._message
@@ -234,59 +202,57 @@ class CommitCommand:
             new_object = cjv.VersionedCityObject(cjm.CityObject(obj, obj_id))
             new_version.add_cityobject(new_object)
 
-        result = cjv.VersionsDiffResult()
+        new_version.remap_versioned_objects
 
-        # Get parent version object
-        if parent_versionid is not None:
-            parent_version = vcm.versioning.get_version(parent_versionid)
-        else:
-            parent_version = cjv.Version(vcm.versioning)
+        test_path = ".cjv/objects/temp.json"
 
-        # Change detection between 2 versions
-        diff = cjv.SimpleVersionDiff(parent_version, new_version)
-        result = diff.compute()
+        new_citymodel.save(test_path)
+
+        cjseq = cjs.CityJSONToSequences(
+            input_file=test_path, 
+            output_file=test_path + "l" 
+            )
+        cjseq.convert()
+
+        new_features = []
+
+        with open(test_path+"l", "r") as f:
+            header = json.loads(next(f))
+
+            new_features = [
+                json.loads(line)
+                for line in f
+                if line.strip()
+            ]
+
+        source_map = {obj["id"]: obj for obj in old_citymodel}
+        dest_map = {obj["id"]: obj for obj in new_features}
+
+        changes = cjv.ChangeDetection(source_map,
+                                      dest_map,
+                                      parent_mapping['objects'],
+                                      new_version.versioned_objects_mapping,
+                                      header,
+                                      self._path)
+
+        result = changes.geometry_changes()
+
         if (len(result.added) == 0 and
                 len(result.removed) == 0 and
                 len(result.changed) == 0):
             print("Nothing changed! Skipping this...")
-            return
+            return None, None
 
         result.print()
 
-        vcm = self._vcitymodel
-
-        # Create version object
-        new_version = cjv.Version(vcm.versioning)
-
-        # Set version info
-        new_version.author = self._author
-        new_version.date = datetime.datetime.now()
-        new_version.message = self._message
-
-        # Empty vCityJSON
-        new_version.start_empty
-
-        # Add all objects to new version
-        for obj_id, obj in new_citymodel.cityobjects.items():
-            new_object = cjv.VersionedCityObject(cjm.CityObject(obj, obj_id))
-            new_version.add_cityobject(new_object)
-
-        # Give version a parent
-        if parent_versionid is not None:
-            new_version.add_parent(parent_version)
-
-        # Create new version
-        new_version.name = new_version.hash()
-        vcm.versioning.add_version(new_version)
-
         # Deal with branches 
-        if (vcm.versioning.is_branch(self._ref) or
-                len(vcm.versioning.versions) == 1):
-            print("Updating {branch} to {id}".format(branch=self._ref,
-                                                     id=new_version.name))
-            vcm.versioning.set_branch(self._ref, new_version)
+        #if (vers.is_branch(self._ref) or
+        #        len(vers.versions) == 1):
+        #    print("Updating {branch} to {id}".format(branch=self._ref,
+        #                                             id=new_version.name))
+        #    vers.set_branch(self._ref, new_version)
 
-        return result
+        return new_version, result
 
 class BranchCommand:
     """Class that creates a branch at a given ref"""
@@ -491,16 +457,15 @@ class MergeBranchesCommand:
 class StoreCommand:
     """Class that implements storing a CityJSON file to the local storage."""
 
-    def __init__(self, citymodel, changes, input_file, mapping):
+    def __init__(self, citymodel, changes, objects, version):
         self._citymodel = citymodel
         self._changes = changes
-        self._input_file = input_file
-        self._mapping = mapping
+        self._objects = objects 
+        self._version = version
 
-    def execute(self):
+    def blob(self):
         """Executes the store command."""
 
-        input_path = Path(self._input_file)
         cm = self._citymodel
 
         transform = cm.coordinates_transformer.data
@@ -529,8 +494,9 @@ class StoreCommand:
         cjseq.convert()
 
         # Make output dir for new features
-        output_dir = input_path.parent / "features"
-        output_dir.mkdir(parents=True, exist_ok=True)
+        output_dir = self._objects
+
+        mapping = self._version.versioned_objects_mapping
 
         # Splits all CityJSONSequence features into separate files
         with open(test_path + "l", "r", encoding="utf-8") as f:
@@ -543,14 +509,18 @@ class StoreCommand:
 
             properties_hash, compressed, name, header = blob.split(first_line, empty_hash)
 
-            out_file = output_dir / f"{name}.jsonl"
-            out_file_binary = output_dir / f"{properties_hash}.blob"
+            prefix, file_name = util.dir_naming(properties_hash)
+    
+            sub_dir = output_dir / prefix
+            sub_dir.mkdir(exist_ok=True)
 
-            blob.write(file=out_file, data=header)
-            blob.write_binary(file=out_file_binary, data=compressed)
+            out_file = sub_dir / f"{name}.jsonl"
+            out_file_binary = sub_dir / f"{file_name}"
 
-            print("Writing {name} to ---> {blob_file}".format(name=name,
-                                                              blob_file=out_file_binary))
+            if not out_file_binary.exists():
+                blob.write(file=out_file, data=header)
+                blob.write_binary(file=out_file_binary, data=compressed)
+                print(f"Writing {name} to ---> {out_file_binary}")
 
             # Iterate over hash name and compressions
             for line in f:
@@ -558,35 +528,101 @@ class StoreCommand:
                 _, compressed, name, feature = blob.split(line, properties_hash)
 
                 if name in cm.cityobjects.keys():
+                    #TODO Depuclication!
+                    hash_id = mapping[name]
 
-                    hash_id_new = self._mapping[name]
+                    prefix, file_name = util.dir_naming(hash_id)
+
+                    sub_dir = output_dir / prefix
+                    sub_dir.mkdir(exist_ok=True)
+
+                    out_file = sub_dir / f"{name}.jsonl"
+                    out_file_binary = sub_dir / f"{file_name}"
 
                     # Prevent overwriting
-                    if not Path(f"{output_dir}/{hash_id_new}.jsonl").exists():
-
-                        out_file = output_dir / f"{name}.json"
-                        out_file_binary = output_dir / f"{hash_id_new}.blob"
-            
+                    if not out_file_binary.exists():
                         blob.write(out_file, feature)
                         blob.write_binary(out_file_binary, compressed)
-                        print("Writing {name} to ---> {blob_file}".format(name=name,
-                                                                        blob_file=out_file_binary))
+                        print(f"Writing {name} to ---> {out_file_binary}")
 
+    def tree(self):
+        mapping = self._version.versioned_objects_mapping
+
+        tree = cjs.TreeObject(mapping)
+
+        compressed = tree.encode()
+
+        # Make output dir for new features
+        output_dir = self._objects
+
+        prefix, file_name = util.dir_naming(tree.name())
+
+        #TODO Depuclication!
+        sub_dir = output_dir / prefix
+        sub_dir.mkdir(exist_ok=True)
+
+        out_file_binary = sub_dir / f"{file_name}"
+
+        # Prevent overwriting
+        if not out_file_binary.exists():
+            tree.write_binary(out_file_binary, compressed)
+            print(f"Writing tree {tree.name()} to ---> {out_file_binary}")
+
+        return tree.name()
+
+    def commit(self, tree):
+        version = self._version
+
+        commit = cjs.CommitObject(version=version.data, tree=tree)
+
+        commit.switch_tree
+
+        compressed = commit.encode()
+
+        output_dir = self._objects
+
+        prefix, file_name = util.dir_naming(commit.name)
+
+        #TODO Depuclication!
+        sub_dir = output_dir / prefix
+        sub_dir.mkdir(exist_ok=True)
+
+        out_file_binary = sub_dir / f"{file_name}"
+
+        # Prevent overwriting
+        if not out_file_binary.exists():
+            commit.write_binary(out_file_binary, compressed)
+            print(f"Writing commit {commit.name} to ---> {out_file_binary}")
+
+        return commit.name
+        
+    def execute(self):
+
+        # Store blobs in storage
+        self.blob()
+
+        # Store tree in storage
+        tree = self.tree()
+
+        # Store commit in storage
+        commit_name = self.commit(tree)  
+
+        return commit_name
 
 class RetrieveCommand:
     """Class that implements retrieving versioned cityobjects from local storage."""
 
-    def __init__(self, citymodel, output_file, mapping):
-        self._citymodel = citymodel
-        self._output_file = output_file
-        self._mapping = mapping
+    def __init__(self, objects):
+        self._objects = objects
 
-    def execute(self):
+    #TODO: Change the retrieval of blob 
+    def blob(self, output_file, mapping):
 
-        path = Path("datasets/buildings/features")
+        path = self._objects
         temp_path = Path("datasets/buildings/temporary")
         temp_path_2 = Path("datasets/buildings/temporary2")
-        output = Path(self._output_file)
+        
+        output = Path(output_file)
 
         # Make output dir for new features
         temp_path.mkdir(parents=True, exist_ok=True)
@@ -594,7 +630,7 @@ class RetrieveCommand:
 
         properties_hashes = []
         
-        for building, hash in self._mapping.items():
+        for building, hash in mapping.items():
 
             file_path = path / f"{hash}.blob"
 
@@ -678,3 +714,80 @@ class RetrieveCommand:
 
         output.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(new_path, output.parent)
+
+    # For the sake of just making somthing:
+    # Make new function that retrieves blob objects from storage for change detection
+    # IMPORTANT: Can be jsonl -> CityObject and skip the CityJSON totally.
+    # But first rewrite the change detection / design the architecture 
+    # and then rewrite CommitCommand for it to fully work
+
+
+    def blob_cd(self,name):
+        #TODO Depuclication!
+        sub_dir, file = util.dir_naming(name)
+                
+        file_path = self._objects / sub_dir / file
+
+        blob_object = util.read_data(file_path)
+        
+        blob_object = blob_object.decode("utf-8")
+
+        blob_object = json.loads(blob_object)
+
+        print(f"Blob object retrieved: {blob_object["id"]}\n")
+
+        return blob_object
+
+    def tree(self, name):
+        #TODO Depuclication!
+        sub_dir, file = util.dir_naming(name)
+        
+        file_path = self._objects / sub_dir / file
+        
+        tree_object = util.read_data(file_path)
+
+        tree_object = tree_object.decode("utf-8")
+
+        print(f"Tree object retrieved: {tree_object}")
+
+        return json.loads(tree_object)
+
+    def commit(self, name):
+        if name is not None:
+            #TODO Depuclication!
+            sub_dir, file = util.dir_naming(name)
+
+            file_path = self._objects / sub_dir / file
+            
+            commit_object = util.read_data(file_path)
+
+            commit_object = commit_object.decode("utf-8")
+
+            commit_object = json.loads(commit_object)
+
+            tree_id = commit_object['objects']
+
+            objects = self.tree(tree_id)
+
+            commit_object["objects"] = objects
+
+            commit_object = cjs.CommitObject(version=commit_object, tree=tree_id, name=name)
+
+            print(f"Commit object retrieved: {commit_object}")
+            
+            return commit_object
+        else:
+            version = {}
+            tree = ""
+            name = ""
+            return cjs.CommitObject(version,tree,name)
+
+    def execute(self):
+        #run blob command
+        self.blob
+
+        # run tree command
+        self.tree
+
+        # run commit command
+        self.commit

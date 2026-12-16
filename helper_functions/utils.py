@@ -4,33 +4,11 @@ import json
 import hashlib
 import zlib
 import struct
+import numpy as np
 
 # Code to have colors at the console output
 from colorama import init, Fore, Back, Style
 init()
-
-empty_vcityjson = {
-  "type": "CityJSON",
-  "version": "1.0",
-  "extensions": {},
-  "metadata": {},
-  "CityObjects": {
-  },
-  "versioning": {
-    "versions": {
-    },
-    "tags": {
-    },
-    "branches": {
-    }
-  },
-  "vertices": [],
-  "appearance": {},
-  "geometry-templates": {}
-}
-
-def create_vcityjson():
-    return empty_vcityjson
 
 def get_star_str(branch, num_of_branches, divide, merge):
     if divide or merge:
@@ -215,56 +193,6 @@ def convert_to_versioned_city_objects(city_objects, id_property_name="cityobject
     
     return new_objects
 
-def update_geom_indices_by_offset(a, offset):
-    for i, each in enumerate(a):
-        if isinstance(each, list):
-            update_geom_indices_by_offset(each, offset)
-        else:
-            if each is not None:
-                a[i] = each + offset
-
-def update_geom_indices_by_map(a, newids):
-    for i, each in enumerate(a):
-        if isinstance(each, list):
-            update_geom_indices_by_map(each, newids)
-        else:
-            a[i] = newids[each]
-
-def remove_duplicate_vertices(cm, precision):  
-    
-    total_input = len(cm["vertices"])        
-    vertices_list = {}
-    new_ids = [-1] * total_input #[0,1,0]
-    vertices = [] 
-
-    # Enumerate over x,y,z coordinates of all vertices
-    for i, v in enumerate(cm["vertices"]):
-        vertex = "{{x:.{p}f}} {{y:.{p}f}} {{z:.{p}f}}".format(p=precision).format(x=v[0], y=v[1], z=v[2])
-        
-        # Search for vertex if it exists in dictionary
-        if vertex not in vertices_list:
-            new_id = len(vertices_list)
-            new_ids[i] = new_id
-            vertices_list[vertex] = new_id
-            vertices.append(vertex)
-        else:
-            new_ids[i] = vertices_list[vertex]
-
-    
-    new_vertices_list = []
-    for v in vertices:
-        if "transform" in cm:
-            a = list(map(int, v.split()))
-        else:
-            a = list(map(float, v.split()))
-        new_vertices_list.append(a)
-
-    # Update vertices in citymodel 
-    cm["vertices"] = new_vertices_list
-
-    # Returns list of new_ids + number of duplicates.
-    return (new_ids, total_input - len(cm["vertices"]))
-
 def get_hash_of_object(object):
     # TODO This has to normalise the input (sort as well)
     encoded = json.dumps(object).encode('utf-8')
@@ -291,6 +219,8 @@ def find_root(G, node):
     else:
         root = node
     return root
+
+# Below I added myself
 
 def compress_header(data):
     """ Add header to store length of compressed data"""
@@ -345,9 +275,25 @@ def decompressioning(data):
 
 def read_data(file_path):
     with open(file_path, "rb") as f:
-    
         data = f.read()
-
         decompressed = decompressioning(data)
-
     return decompressed
+
+def dir_naming(name):
+    """Returns the name of the sub-directory and the actual file name"""
+    sub_dir_name = name[:2]
+    file_name = name[2:]
+
+    return sub_dir_name, file_name
+
+def world_vertices(feature, metadata):
+    """Returns vertices in world coordinate system"""
+    transform = metadata.get("transform", {})
+    scale = np.asarray(transform.get("scale", [1, 1, 1]), dtype=float)
+    translate = np.asarray(transform.get("translate", [0, 0, 0]), dtype=float)
+
+    vertices = np.asarray(feature["vertices"], dtype=float)
+    return vertices * scale + translate
+
+
+

@@ -1,9 +1,10 @@
-"""Module that contains logic to store features of versioned CityJSON files"""
+"""Module that contains logic to store and retrieve features from storage"""
 
 import abc
 import hashlib
 import subprocess
 import json 
+import datetime
 
 import helper_functions.utils as util
 
@@ -84,7 +85,6 @@ class BlobObject(Hashable):
         if properties_hash == "empty":
             blob = cls(feature)
             name = "properties"
-            print(feature)
             hashssss = blob.hash()
         else:
             hashssss = properties_hash
@@ -92,16 +92,19 @@ class BlobObject(Hashable):
             feature["properties_hash"] = properties_hash
             blob = cls(feature)
 
-        encoded = json.dumps(blob.data).encode("utf-8")
-
-        compressed = util.compress_header(encoded)
-        
-        decompressed = util.simulate_compressiong(compressed)
-        
-        assert encoded == decompressed
+        compressed = blob.encode()
 
         return hashssss, compressed, name, feature
 
+    def encode(self):
+        """Encodes and compresses the blob object"""
+        encoded = json.dumps(self.data).encode("utf-8")
+        compressed = util.compress_header(encoded)
+        decompressed = util.simulate_compressiong(compressed)
+        assert encoded == decompressed
+
+        return compressed
+    
     def write(self, file, data):
         with open(file, "w") as feature_file:
             feature_file.write(json.dumps(data, indent=4))
@@ -110,3 +113,123 @@ class BlobObject(Hashable):
         with open(file, "wb") as feature_file:
             feature_file.write(data)
 
+class TreeObject(Hashable):
+
+    def __init__(self, mapping, name: str = None):
+        self._mapping = mapping
+        if name is None:
+            self._name = self.hash
+        else:
+            self._name = name
+            
+    @property
+    def name(self):
+        """Returns the name of the tree object"""
+        return self._name
+
+    @property
+    def cityobjects(self):
+        """Returns the names of CityObjects"""
+        return self._mapping.values()
+
+    @property
+    def versionedobjects(self):
+        """Returns the hashes of versionedCityObjects"""
+        return self._mapping.keys()
+
+    @property
+    def data(self):
+        """Returns the original mapping"""
+        return self._mapping
+
+    @data.setter
+    def data(self, key, value):
+        """Updates an entry of the mapping"""
+        self._mapping[key] = value
+
+    def encode(self):
+        """Encodes and compresses the tree object"""
+        encoded = json.dumps(self._mapping).encode("utf-8")
+        compressed = util.compress_header(encoded)
+        decompressed = util.simulate_compressiong(compressed)
+        assert encoded == decompressed
+
+        return compressed
+    
+    def write(self, file, data):
+        with open(file, "w") as file:
+            file.write(json.dumps(data, indent=4))
+    
+    def write_binary(self, file, data): 
+        with open(file, "wb") as file:
+            file.write(data)
+
+class CommitObject(Hashable):
+
+    def __init__(self, version, tree, name: str = None):
+        self._json = version 
+        self._tree = tree # tree hash
+        if name is None:
+            self._name = self.hash()
+        else:
+            self._name = name
+
+    @property
+    def name(self):
+        """Returns the name of the commit."""
+        return self._name
+
+    @property
+    def tree(self):
+        return self._tree
+
+    @property
+    def parent(self):
+        """Returns the parent of the commit"""
+        return self._json["parent"]
+
+    @property
+    def author(self):
+        """Returns the author of the commit."""
+        return self._json["author"]
+      
+    @property
+    def message(self):
+        """Returns the message of the commit."""
+        return self._json["message"]
+
+    @property
+    def date(self):
+        """Returns the date and time of the commit."""
+        return datetime.datetime.strptime(self._json["date"], self._date_format)
+
+    @property
+    def switch_tree(self):
+        self._json["objects"] = self._tree
+
+    @property
+    def data(self):
+        return self._json
+  
+    
+    def encode(self):
+        """Encodes and compresses the commit object"""
+        encoded = json.dumps(self._json).encode("utf-8")
+        compressed = util.compress_header(encoded)
+        decompressed = util.simulate_compressiong(compressed)
+        assert encoded == decompressed
+
+        return compressed
+    
+    def write(self, file, data):
+        with open(file, "w") as file:
+            file.write(json.dumps(data, indent=4))
+    
+    def write_binary(self, file, data): 
+        with open(file, "wb") as file:
+            file.write(data)
+
+    def __repr__(self):
+        repr_dict = self._json.copy()
+        #del repr_dict["objects"]
+        return str(repr_dict)

@@ -78,3 +78,44 @@ Tried to get the properties innformation to load as a separate file. Will use it
 Had a meeting with my supervisors who gave me some things to think about and to possibly add. 
 
 Conversion on checkout nearly complete. I've added the properties header to a jsonl file. I think it also works for multiple files. Or at least i've thought about it when there are multiple property headers. In my notebook there is a todo of things to do next. I think i'm on the right track.
+
+== Monday 30-11
+
+I made a task list and finished the conversions from jsonl to json. The checkout command now succesfully works, although im yet tot test for multiple property files. From the command line 'cjv' can now be ran instead of 'python cjv.py'. I started the research of what to do with the git folder.
+
+== Tuesday 01-12
+
+I started rewriting the vCityJSON and making a single repository. Right now I have a repository class, but im unsure if I want to keep that. The cli module and init module now deal with the logic for initialising a new project. I'm also unsure yet how i want to keep existing citymodel/version logic within the new structure. Next few steps include dealing with the repository class and getting all commands to run. 
+
+== Wednesday 02-12
+
+I decided to drop the idea of a repository class for now. I've been testing with the commit command what to do,m but it uses the click.pass_context to get the content object and access file locations + versioning information. I think I want the Versioning class to contain all versioning information, specifically the data of versions. CityObjects are still in tact on the lower level and my idea now is to still use a citymodel per version (might drop it later). If the commit class turns out succefull, then I can implement the same principles for the other commands and think how to store relevant information in the .git folder.
+
+== Monday 07-12
+
+Got off to a slow start. But made a simple storing operation flow of blob->tree->commit and implemented this in cjv_commands StoreCommand. TreeObject and CommitCommand were added to the storage.py file. I completely removed the versioning class and still have to figure out how the rest will still function. I believe the commit/checkout command will work fairly soon, but unsure how long rewriting the other commands will take. 
+
+== Tuesday 08-12
+
+The commit command is nearly working in full. I dealt with retrieving the commit information before doing the 2 commits comparison. It's (hopefully) dealing with the first commit situation. Possibly I will add a repository class in the future to deal with the path logic and writing to and from HEAD/refs. Still deciding if a version should contain a citymodel or not. Managed to add codex to my vscode :)
+
+== Wednesday 09-12 
+
+Lot of fucking around, but I think it nearly works to commit multiple versions. Working still witht he version and commit classes. Have to define them afterwards, what makes sense at all. 
+
+== Thursday 10-12
+
+I cleared the structure and wrote it on paper. Most of it is correct. Commitcommand class nearly works, only have to deal with 1st and 2nd commits. Minor errors have to dealt with and then it should be okay. For next week I have to restructure the TODO list and my code. Maybe finally commit something.
+
+== Friday 11-12
+
+Only had 1.5 hours to do something. I realised the Features are stored per parent + child, so one entity in storage is the PAND and PAND-01. Hence, I modified the the mapping such that the children's name is the hash of the parent. Next thing to work on is the change detection. Suggestion from Hugo is to use a LLM to rewrite all other command that are less relevant. 
+
+First thing next week:
+- Clean TODO's (update them)
+- Start on change detection
+- Figure out how to use LLM to write other commands.
+
+== Tuesday 15-12
+
+I completed the change detection! I can run multiple commits and it correctly detects the change. Next thing is I want to clean my code, see where i can remove code or reuse. Modify varible names for them to make more sense and check if i can reduce computational laod (where possible). Only geometric change detection works, the attribute change detection still needs to be implemented.
