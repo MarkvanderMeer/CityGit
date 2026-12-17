@@ -7,12 +7,14 @@ import json
 import jsonpatch
 from typing import Dict, List
 from scipy.spatial import cKDTree
-from colorama import Fore, Style
+from colorama import Fore
 
 from cityjson.citymodel import CityJSON, CityObject
 from cityjson.storage import CommitObject
 
 import helper_functions.utils as util
+import helper_functions.writing as write
+import helper_functions.geometry as geom
 
 class Hashable(abc.ABC):
     """Abstract class that represents a hashable object."""
@@ -97,13 +99,6 @@ class Version(Hashable):
         """Updates the date and time of this version."""
         self._json["date"] = value.strftime(self._date_format)
 
-    def add_parent(self, value: 'CommitObject'):
-        """Adds a parent version to this version."""
-        if "parents" not in self._json:
-            self._json["parents"] = [value.name]
-        else:
-            self._json["parents"].append(value.name)
-
     @property
     def versioned_objects(self) -> List['VersionedCityObject']:
         """Returns a list of versioned city objects."""
@@ -133,6 +128,9 @@ class Version(Hashable):
         """Mapping of CityObject id's to versioned city object hashes, only buildings, not building parts."""
         return self._json["objects"]
 
+    def change_versioned_object(self, key, value):
+        self._json["objects"][key] = value
+
     def add_cityobject(self, value: 'VersionedCityObject'):
         """Adds the provided versioned city object to the version."""
 
@@ -141,20 +139,25 @@ class Version(Hashable):
         else: 
             self._json["objects"][value.original_cityobject.name] = value.name
 
-        self._citymodel.cityobjects[value.name] = value.original_cityobject
-
     def has_parents(self):
         """Returns 'True' if the version has parents, otherwise 'False'."""
         return "parents" in self._json
 
-    #@property
-        #def parents(self) -> List['Version']:
-        #    """Returns the id of the parent(s) version(s)."""
-        #    if self.has_parents():
-        #        return [self._versioning.versions[v]
-        #                for v in self._json["parents"]]
-        #
-        #    return []
+    def add_parent(self, value: 'CommitObject'):
+        """Adds a parent version to this version."""
+        if "parents" not in self._json:
+            self._json["parents"] = [value.name]
+        else:
+            self._json["parents"].append(value.name)
+
+    @property
+    def parents(self) -> List['Version']:
+        """Returns the id of the parent(s) version(s)."""
+        if self.has_parents():
+            return [self._versioning.versions[v]
+                    for v in self._json["parents"]]
+    
+        return []
     
     # @property
     #def branches(self):
@@ -270,19 +273,14 @@ class ChangeDetection:
         common_keys = source.keys() & dest.keys()
 
         for common_key in common_keys:
-            meta = source[common_key]["properties_hash"] #String
+            meta = source[common_key]["metadata"] #String
             if meta not in properties:
-                #TODO Depuclication!
-                sub_dir, file = util.dir_naming(meta)         
-                file_path = self._objects / sub_dir / file
-                property = util.read_data(file_path)
-                property = property.decode("utf-8")
-                property = json.loads(property)
+                property = write.read_object(self._objects,meta)
                 properties[meta] = property
 
             # world coordinates source
-            vertices_source = util.world_vertices(source[common_key], header)
-            vertices_dest = util.world_vertices(dest[common_key], properties[meta])
+            vertices_source = geom.world_vertices(source[common_key], header)
+            vertices_dest = geom.world_vertices(dest[common_key], properties[meta])
 
             # For each vertex in A, find the nearest vertex in B, and vice versa.
             distances_a_to_b, _ = cKDTree(vertices_dest).query(vertices_source)
@@ -291,7 +289,7 @@ class ChangeDetection:
             dist = max(distances_a_to_b.max(), distances_b_to_a.max())
 
             # Value might change later
-            if dist > 5:
+            if dist > 0.5:
                 result.changed[common_key] = {
                     "source": source_map[common_key],
                     "dest": dest_map[common_key]

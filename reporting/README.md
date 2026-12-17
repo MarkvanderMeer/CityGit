@@ -6,13 +6,14 @@
 - [ ] Investigate: io python library to deal with data streams in memory
 
 ## Git
-  - [ ] Automate all path files automatically (16-12)
-   
+  - [x] Automate all path files automatically (16-12)
+    - [ ] Improve RetrieveCommand
+     
 - [ ] Rewrite all git commands in cjv.py
   - [ ] Rewrite all command logic in cjv_commands.py
-    - [ ] Use LLM (16-12)
+    - [ ] Use LLM 
   - [x] Make the CommitCommand work
-- [ ] Investigate: make repository class to deal with reading and writing of repo info
+- [x] Investigate: make repository class to deal with reading and writing of repo info
 - [ ] Modify the Version class correctly
   - [ ] Deal with branches
   - [ ] Deal with tags
@@ -21,30 +22,34 @@
 - [ ] Implement a git add command
 
 ## General coding
-- [] Make code clean (16-12)
-    - [] Cover all written code and change to useful parameter names 
-    - [] Write comments for written code
-    - [] Aim for dedepulication and re-use of methods
-    - [ ] Deal with temporary files (see tempfile python library)
-- [] How to deal with geometrytemplate, material & extension
-- [] Allow a jsonl file to be used when commiting. (format neutrality) (16-12)
+- [] Make code clean 
+    - [x] Cover all written code and change to useful parameter names 
+    - [ ] Write comments for function definitions using LLM.
+    - [x] Aim for dedepulication and re-use of methods
+    - [x] Deal with temporary files (see tempfile python library)
+- [] Investigate: How to deal with geometrytemplate, material & extension
+- [] Allow a jsonl file to be used when commiting. (format neutrality) 
 - [] Investigate: How can this be run / used outside of my Github environment (GUI etc.)
 - [ ] Rename all instances of cjv to cgit
 - [ ] What do tags do?
-- [ ] Research: which files should commonly reference the util file?
-- [ ] Only store one properties, how to keep track of that?
+- [x] Research: which files should commonly reference the util file?
+- [x] Only store one properties, how to keep track of that?
 
 ## Evaluation
 - [] Measure storage diff
 - [] Measure computational speed
 - [ ] Run code on 3DBAG tiles
+  - [ ] Prepare 3DBAG datasets
+- [ ] Write test cases for functions
 
 ## Misc
 - [x] Add chatgpt coding agents to vscode
   - [ ] Run it to create comments and parameter information for all functions.
 
 ## Change Detection
-- [x] Implement change detection
+- [ ] Implement change detection
+  - [x] Add Hausdorff
+  - [ ] Investigate PoLiS
   - [ ] Add JSON Patches
 
 # Reporting

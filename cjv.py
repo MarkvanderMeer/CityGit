@@ -4,6 +4,7 @@ from pathlib import Path
 
 import cjv_commands
 from cityjson.citymodel import CityJSON
+import helper_functions.storing as store
 
 
 class PerCommandArgWantSubCmdHelp(click.Argument):
@@ -69,7 +70,6 @@ def init(ctx):
     click.echo(f"Initialised repository in {repository}")
 
 
-# Rewrite
 @cli.command()
 @click.argument('refs', nargs=-1)
 @click.option('--graph', is_flag=True, help='show history as graph')
@@ -174,17 +174,11 @@ def commit(ctx, new_version, author, message):
 
     head = ctx.obj["HEAD"] # HEAD file
     objects = ctx.obj["objects"] # storage location
-
-    branch = head.read_text().strip().removeprefix("ref: refs/heads/") # 'main'
-
     refs = ctx.obj["refs"] # refs dir
-    branch_path = refs / "heads" / branch # Path to commit message
 
-    commit_hash = (
-        branch_path.read_text().strip() 
-        if branch_path.exists() # First commit
-        else None
-    )
+    branch_path = store.set_branch(head,refs)
+
+    commit_hash = store.get_commit_hash(branch_path)
 
     command = cjv_commands.CommitCommand(commit_hash,
                                         new_citymodel,
@@ -198,11 +192,11 @@ def commit(ctx, new_version, author, message):
     if diff_results is not None:
         if len(diff_results.added) + len(diff_results.removed) + len(diff_results.changed) > 0:
 
-            store = cjv_commands.StoreCommand(new_citymodel, 
-                                            diff_results, 
-                                            objects,
-                                            version)
-            commit_name = store.execute()
+            command = cjv_commands.StoreCommand(new_citymodel, 
+                                                diff_results,
+                                                objects, 
+                                                version.versioned_objects_mapping)
+            commit_name = command.execute()
 
         # Overwriting to ouput file.
         branch_path.write_text(f"{commit_name}\n")

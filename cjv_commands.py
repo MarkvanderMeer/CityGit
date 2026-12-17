@@ -12,6 +12,8 @@ import cityjson.versioning as cjv
 import cityjson.citymodel as cjm
 import cityjson.storage as cjs
 import helper_functions.utils as util
+import helper_functions.storing as store
+import helper_functions.writing as write
 #from helper_functions.graph import GraphHistoryLog, History, SimpleHistoryLog
 #from cityjson.versioning import VersionedCityJSON, SimpleVersionDiff, VersionedCityObject
 
@@ -159,8 +161,6 @@ class RehashCommand:
 class CommitCommand:
     """Class that implements the commit command."""
 
-    # TODO: Check usage of each variable and see if its possible to remove / merge lines or variables
-
     def __init__(self, parent_commit, new_citymodel,objects, author, message):
         self._commit = parent_commit
         self._new_citymodel = new_citymodel
@@ -170,26 +170,24 @@ class CommitCommand:
 
     def execute(self):
 
-        parent_commit = self._commit
+        parent_commit_name = self._commit
         new_citymodel = self._new_citymodel
 
         new_version = cjv.Version()
 
+        # Get old version
         retrieval = RetrieveCommand(self._path)
-        parent_commit = retrieval.commit(parent_commit)
+        parent_commit = retrieval.commit(parent_commit_name)
         old_citymodel = []
-        
-        if parent_commit is not None:
-            for blob_name in parent_commit.data["objects"].values():
-                print("blob_name", blob_name)
-                blob = retrieval.blob_cd(blob_name)
-                old_citymodel.append(blob)
 
-        if len(parent_commit.name) != 0: 
-            parent_mapping = parent_commit.data
-            # Give version a parent
+        # Has parent
+        if parent_commit_name is not None:
+            for blob_name in parent_commit.data["objects"].values():
+                blob = retrieval.blob_change_detection(blob_name)
+                old_citymodel.append(blob)
+            parent_mapping = parent_commit.data['objects']
             new_version.add_parent(parent_commit)
-        else:
+        else: # First commit
             parent_mapping = {}
 
         # Set new version info
@@ -202,38 +200,27 @@ class CommitCommand:
             new_object = cjv.VersionedCityObject(cjm.CityObject(obj, obj_id))
             new_version.add_cityobject(new_object)
 
+        # Point child id's to parent id
         new_version.remap_versioned_objects
 
-        test_path = ".cjv/objects/temp.json"
-
-        new_citymodel.save(test_path)
-
-        cjseq = cjs.CityJSONToSequences(
-            input_file=test_path, 
-            output_file=test_path + "l" 
-            )
-        cjseq.convert()
-
-        new_features = []
-
-        with open(test_path+"l", "r") as f:
-            header = json.loads(next(f))
-
+        # Make temp file to retrieve data
+        with store.open_cityjson_sequence(new_citymodel) as sequence:
+            header = json.loads(next(sequence))
             new_features = [
                 json.loads(line)
-                for line in f
+                for line in sequence
                 if line.strip()
             ]
 
-        source_map = {obj["id"]: obj for obj in old_citymodel}
-        dest_map = {obj["id"]: obj for obj in new_features}
+        source = {obj["id"]: obj for obj in old_citymodel}
+        dest = {obj["id"]: obj for obj in new_features}
 
-        changes = cjv.ChangeDetection(source_map,
-                                      dest_map,
-                                      parent_mapping['objects'],
-                                      new_version.versioned_objects_mapping,
-                                      header,
-                                      self._path)
+        changes = cjv.ChangeDetection(source=source,
+                                      dest=dest,
+                                      source_map=parent_mapping,
+                                      dest_map=new_version.versioned_objects_mapping,
+                                      header=header,
+                                      objects=self._path)
 
         result = changes.geometry_changes()
 
@@ -242,6 +229,12 @@ class CommitCommand:
                 len(result.changed) == 0):
             print("Nothing changed! Skipping this...")
             return None, None
+
+        # In case hash changes while there is no change.
+        for unchanged in list(result.unchanged.keys()):
+            if parent_mapping[unchanged] != new_version.versioned_objects_mapping[unchanged]:
+                new_version.change_versioned_object(unchanged, parent_mapping[unchanged])
+                new_version.change_versioned_object(unchanged+'-0', parent_mapping[unchanged])
 
         result.print()
 
@@ -461,9 +454,9 @@ class StoreCommand:
         self._citymodel = citymodel
         self._changes = changes
         self._objects = objects 
-        self._version = version
+        self._version_mapping = version
 
-    def blob(self):
+    def blob(self, output_dir):
         """Executes the store command."""
 
         cm = self._citymodel
@@ -481,96 +474,55 @@ class StoreCommand:
             if building_id in cm.cityobjects.keys():
                 cm.cityobjects.delete(building_id)
 
-        # Dummy file, otherwise it overwrites my own test datasets.
-        test_path = "datasets/buildings/test.json"
-
-        cm.save(test_path)
-
-        #Convert a CityJSON file to a CityJSONSequence file
-        cjseq = cjs.CityJSONToSequences(
-            input_file = test_path, 
-            output_file = test_path + "l"
-        )
-        cjseq.convert()
-
-        # Make output dir for new features
-        output_dir = self._objects
-
-        mapping = self._version.versioned_objects_mapping
-
         # Splits all CityJSONSequence features into separate files
-        with open(test_path + "l", "r", encoding="utf-8") as f:
+        with store.open_cityjson_sequence(cm) as sequence:
 
-            empty_hash = "empty"
+            first_line = sequence.readline()
+            data = json.loads(first_line)
 
-            first_line = f.readline()
+            blob = cjs.BlobObject(data=data, name="metadata")
 
-            blob = cjs.BlobObject(data=json.loads(first_line))
+            meta_id = blob.id
 
-            properties_hash, compressed, name, header = blob.split(first_line, empty_hash)
+            compressed = blob.encode()
 
-            prefix, file_name = util.dir_naming(properties_hash)
-    
-            sub_dir = output_dir / prefix
-            sub_dir.mkdir(exist_ok=True)
-
-            out_file = sub_dir / f"{name}.jsonl"
-            out_file_binary = sub_dir / f"{file_name}"
+            out_file_binary = write.set_dir(output_dir, meta_id)
 
             if not out_file_binary.exists():
-                blob.write(file=out_file, data=header)
+                print(f"Storing {blob.name} in {blob.id}")
                 blob.write_binary(file=out_file_binary, data=compressed)
-                print(f"Writing {name} to ---> {out_file_binary}")
 
             # Iterate over hash name and compressions
-            for line in f:
-
-                _, compressed, name, feature = blob.split(line, properties_hash)
-
+            for line in sequence:
+                data = json.loads(line)
+                name = data["id"]
                 if name in cm.cityobjects.keys():
-                    #TODO Depuclication!
-                    hash_id = mapping[name]
+                    blob = cjs.BlobObject(data=data, name=name, id=self._version_mapping[name])
 
-                    prefix, file_name = util.dir_naming(hash_id)
+                    blob.write_meta(meta_id)
 
-                    sub_dir = output_dir / prefix
-                    sub_dir.mkdir(exist_ok=True)
+                    compressed = blob.encode()
 
-                    out_file = sub_dir / f"{name}.jsonl"
-                    out_file_binary = sub_dir / f"{file_name}"
+                    out_file_binary = write.set_dir(output_dir, blob.id)
 
-                    # Prevent overwriting
                     if not out_file_binary.exists():
-                        blob.write(out_file, feature)
+                        print(f"Storing {blob.name} in {blob.id}")
                         blob.write_binary(out_file_binary, compressed)
-                        print(f"Writing {name} to ---> {out_file_binary}")
-
-    def tree(self):
-        mapping = self._version.versioned_objects_mapping
-
-        tree = cjs.TreeObject(mapping)
+            
+    def tree(self, output_dir):
+        tree = cjs.TreeObject(self._version_mapping)
 
         compressed = tree.encode()
 
-        # Make output dir for new features
-        output_dir = self._objects
+        out_file_binary = write.set_dir(output_dir, tree.name)
 
-        prefix, file_name = util.dir_naming(tree.name())
-
-        #TODO Depuclication!
-        sub_dir = output_dir / prefix
-        sub_dir.mkdir(exist_ok=True)
-
-        out_file_binary = sub_dir / f"{file_name}"
-
-        # Prevent overwriting
         if not out_file_binary.exists():
+            print(f"Storing tree in {tree.name}")
             tree.write_binary(out_file_binary, compressed)
-            print(f"Writing tree {tree.name()} to ---> {out_file_binary}")
 
-        return tree.name()
+        return tree.name
 
-    def commit(self, tree):
+    def commit(self,output_dir, tree):
         version = self._version
 
         commit = cjs.CommitObject(version=version.data, tree=tree)
@@ -579,33 +531,22 @@ class StoreCommand:
 
         compressed = commit.encode()
 
-        output_dir = self._objects
+        out_file_binary = write.set_dir(output_dir, commit.name)
 
-        prefix, file_name = util.dir_naming(commit.name)
-
-        #TODO Depuclication!
-        sub_dir = output_dir / prefix
-        sub_dir.mkdir(exist_ok=True)
-
-        out_file_binary = sub_dir / f"{file_name}"
-
-        # Prevent overwriting
         if not out_file_binary.exists():
+            print(f"Storing commit in {commit.name}")
             commit.write_binary(out_file_binary, compressed)
-            print(f"Writing commit {commit.name} to ---> {out_file_binary}")
 
         return commit.name
         
     def execute(self):
+        with store.storage_transaction(self._objects) as output_dir:
+            
+            self.blob(output_dir)
 
-        # Store blobs in storage
-        self.blob()
+            tree = self.tree(output_dir)
 
-        # Store tree in storage
-        tree = self.tree()
-
-        # Store commit in storage
-        commit_name = self.commit(tree)  
+            commit_name = self.commit(output_dir,tree)  
 
         return commit_name
 
@@ -715,55 +656,26 @@ class RetrieveCommand:
         output.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(new_path, output.parent)
 
-    # For the sake of just making somthing:
-    # Make new function that retrieves blob objects from storage for change detection
-    # IMPORTANT: Can be jsonl -> CityObject and skip the CityJSON totally.
-    # But first rewrite the change detection / design the architecture 
-    # and then rewrite CommitCommand for it to fully work
+    def blob_change_detection(self,name):
 
-
-    def blob_cd(self,name):
-        #TODO Depuclication!
-        sub_dir, file = util.dir_naming(name)
-                
-        file_path = self._objects / sub_dir / file
-
-        blob_object = util.read_data(file_path)
-        
-        blob_object = blob_object.decode("utf-8")
-
-        blob_object = json.loads(blob_object)
+        blob_object = write.read_object(self._objects, name)
 
         print(f"Blob object retrieved: {blob_object["id"]}\n")
 
         return blob_object
 
     def tree(self, name):
-        #TODO Depuclication!
-        sub_dir, file = util.dir_naming(name)
-        
-        file_path = self._objects / sub_dir / file
-        
-        tree_object = util.read_data(file_path)
 
-        tree_object = tree_object.decode("utf-8")
+        tree_object = write.read_object(self._objects, name)
 
-        print(f"Tree object retrieved: {tree_object}")
+        print(f"Tree object retrieved: {tree_object}\n")
 
-        return json.loads(tree_object)
+        return tree_object
 
     def commit(self, name):
         if name is not None:
-            #TODO Depuclication!
-            sub_dir, file = util.dir_naming(name)
-
-            file_path = self._objects / sub_dir / file
             
-            commit_object = util.read_data(file_path)
-
-            commit_object = commit_object.decode("utf-8")
-
-            commit_object = json.loads(commit_object)
+            commit_object = write.read_object(self._objects, name)
 
             tree_id = commit_object['objects']
 
@@ -773,7 +685,7 @@ class RetrieveCommand:
 
             commit_object = cjs.CommitObject(version=commit_object, tree=tree_id, name=name)
 
-            print(f"Commit object retrieved: {commit_object}")
+            print(f"Commit object retrieved: {commit_object}\n")
             
             return commit_object
         else:

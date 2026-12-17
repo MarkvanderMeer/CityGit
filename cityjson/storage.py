@@ -2,11 +2,10 @@
 
 import abc
 import hashlib
-import subprocess
 import json 
 import datetime
 
-import helper_functions.utils as util
+import helper_functions.writing as write
 
 class Hashable(abc.ABC):
     """Abstract class that represents a hashable object."""
@@ -24,83 +23,40 @@ class Hashable(abc.ABC):
 
         return m.hexdigest()
 
-class CityJSONToSequences:
-    """Class that converts a CityJSON file to CityJSON Features"""
-    
-    def __init__(self, input_file, output_file):
-        self._input_file = input_file
-        self._output_file = output_file
-
-    def convert(self):
-        with open(self._output_file, "w") as f:
-            subprocess.run(
-                ["cjseq", "cat", str(self._input_file)],
-                stdout=f,
-                check=True
-            )
-
-class SequencesToCityJSON:
-    """Class that converts CityJSON Features to a CityJSON file"""
-
-    def __init__(self, input_file, output_file):
-            self._input_file = input_file
-            self._output_file = output_file
-    
-    def convert(self):
-        with open(self._output_file, "w") as f:
-            subprocess.run(
-                ["cjseq", "collect", str(self._input_file)],
-                stdout=f,
-                check=True
-            )
-
-
 class BlobObject(Hashable):
     """Class that represents a Blob object in the storage"""
 
-    def __init__(self, data):
+    def __init__(self, data, name, id: str = None):
         self._json = data
-
+        self._name = name
+        if id is None:
+            self._id = self.hash()
+        else:
+            self._id = id
+        
     @property
     def data(self):
         """Returns the original json data."""
         return self._json
 
-    @data.setter
-    def data(self, value):
-        """Updates the json data."""
-        self._json = value
+    @property
+    def name(self):
+        """Returns the name of the blob object"""
+        return self._name
 
-    @classmethod
-    def split(cls, line, properties_hash):
-        """Creates the BlobObjects from a CityJSONSequence file."""
+    @property
+    def id(self):
+        """Returns the id of the blob object"""
+        return self._id
 
-        # TODO: what happens with this test?
-        if not line.strip():
-            raise ValueError(f"Invalid CityJSONSequence: empty line.")
-
-        feature = json.loads(line)
-
-        # TODO: make this clean, remove code where possible.
-        if properties_hash == "empty":
-            blob = cls(feature)
-            name = "properties"
-            hashssss = blob.hash()
-        else:
-            hashssss = properties_hash
-            name = feature["id"]
-            feature["properties_hash"] = properties_hash
-            blob = cls(feature)
-
-        compressed = blob.encode()
-
-        return hashssss, compressed, name, feature
+    def write_meta(self, value):
+        self._json["metadata"] = value
 
     def encode(self):
         """Encodes and compresses the blob object"""
-        encoded = json.dumps(self.data).encode("utf-8")
-        compressed = util.compress_header(encoded)
-        decompressed = util.simulate_compressiong(compressed)
+        encoded = json.dumps(self._json).encode("utf-8")
+        compressed = write.compress_header(encoded)
+        decompressed = write.simulate_compressing(compressed)
         assert encoded == decompressed
 
         return compressed
@@ -113,12 +69,17 @@ class BlobObject(Hashable):
         with open(file, "wb") as feature_file:
             feature_file.write(data)
 
+    def __repr__(self):
+        repr_dict = self._json.copy()
+        #del repr_dict["objects"]
+        return str(repr_dict)
+
 class TreeObject(Hashable):
 
     def __init__(self, mapping, name: str = None):
         self._mapping = mapping
         if name is None:
-            self._name = self.hash
+            self._name = self.hash()
         else:
             self._name = name
             
@@ -150,8 +111,8 @@ class TreeObject(Hashable):
     def encode(self):
         """Encodes and compresses the tree object"""
         encoded = json.dumps(self._mapping).encode("utf-8")
-        compressed = util.compress_header(encoded)
-        decompressed = util.simulate_compressiong(compressed)
+        compressed = write.compress_header(encoded)
+        decompressed = write.simulate_compressing(compressed)
         assert encoded == decompressed
 
         return compressed
@@ -211,12 +172,11 @@ class CommitObject(Hashable):
     def data(self):
         return self._json
   
-    
     def encode(self):
         """Encodes and compresses the commit object"""
         encoded = json.dumps(self._json).encode("utf-8")
-        compressed = util.compress_header(encoded)
-        decompressed = util.simulate_compressiong(compressed)
+        compressed = write.compress_header(encoded)
+        decompressed = write.simulate_compressing(compressed)
         assert encoded == decompressed
 
         return compressed

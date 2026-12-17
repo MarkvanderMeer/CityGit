@@ -119,3 +119,7 @@ First thing next week:
 == Tuesday 15-12
 
 I completed the change detection! I can run multiple commits and it correctly detects the change. Next thing is I want to clean my code, see where i can remove code or reuse. Modify varible names for them to make more sense and check if i can reduce computational laod (where possible). Only geometric change detection works, the attribute change detection still needs to be implemented.
+
+== Wednesday 16-12
+
+I started cleaning my code, did a overhaul of the util function and make some more helper functions. I now succefully deal with temporary files and also not store files if exevution fails. Facing one more problem, which is that im using the mapping of new verion to define the if name's and and 'unchanged' building has a different id then in previous version. For tomorrow I'll first deal with fixing the error and then improve retrieving blobs.
