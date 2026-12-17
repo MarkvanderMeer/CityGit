@@ -149,34 +149,7 @@ class Version(Hashable):
             self._json["parents"] = [value.name]
         else:
             self._json["parents"].append(value.name)
-
-    @property
-    def parents(self) -> List['Version']:
-        """Returns the id of the parent(s) version(s)."""
-        if self.has_parents():
-            return [self._versioning.versions[v]
-                    for v in self._json["parents"]]
-    
-        return []
-    
-    # @property
-    #def branches(self):
-    #    """Returns the list of branch names that link to this version."""
-    #    result = [branch_name
-    #              for branch_name, version in self._versioning.branches.items()
-    #              if version.name == self._version_name]
-    #
-    #    return result
-
-    #@property
-    #def tags(self):
-    #    """Returns the list of tag names that link to this version."""
-    #    result = [tag_name
-    #              for tag_name, version in self._versioning.tags.items()
-    #              if version.name == self._version_name]
-    #
-    #    return result
-
+            
     @property
     def data(self):
         """Returns the original json data."""

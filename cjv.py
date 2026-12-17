@@ -69,70 +69,24 @@ def init(ctx):
 
     click.echo(f"Initialised repository in {repository}")
 
-
+# Data logic
 @cli.command()
 @click.argument('refs', nargs=-1)
-@click.option('--graph', is_flag=True, help='show history as graph')
-def log(refs, graph):
-    """Prints the history of a versioned CityJSON file.
-
-    REFs is a list of refs (ids, tags or branch names)
-    """
-    if len(refs) == 0:
-        refs = ["main"]
-    def processor(citymodel):
-        command = cjv_commands.LogCommand(citymodel, refs, graph)
-        command.execute()
-    return processor
-
-@cli.command()
-@click.argument('ref')
+@click.option('--graph', is_flag=True, help='Show commit and parent links.')
 @click.pass_context
-def checkout(ctx, ref):
+def log(ctx, refs, graph):
+    """Show commit history from HEAD or the given REFS.
+
+    REFS can be commit IDs, branch names, or tag names.
     """
-    Extract a version from a specific commit.
-
-    REF: is a ref to a commit (id, tag or branch name).
-    """
-
-    output = ctx.obj["root"]
-
-    versioning = ctx.obj["versioning"]
-
-    version_hash = versioning.resolve_ref(ref)
-
-    version = versioning.get_version(version_hash)
-
-    mapping = version.all_versioned_objects_mapping
-
-    retrieve = cjv_commands.RetrieveCommand(output, mapping)
-
-    retrieve.execute()
-
-    click.echo("\n Storing {output} ...".format(output=output))
-
-@cli.command()
-@click.argument('dest_ref')
-@click.argument('source_ref')
-def diff(dest_ref, source_ref):
-    """Show the differences between two commits."""
-    def processor(citymodel):
-        command = cjv_commands.DiffCommand(citymodel, dest_ref, source_ref)
+    command = cjv_commands.LogCommand(ctx.obj["repository"], refs, graph)
+    try:
         command.execute()
-    return processor
+    except (OSError, ValueError) as error:
+        raise click.ClickException(str(error)) from error
 
-@cli.command()
-@click.argument("output", required=False)
-@click.pass_context
-def rehash(context, output):
-    """Recalculate all object and commit ids as hashes."""
-    if output is None:
-        output = context.obj["filename"]
-    def processor(citymodel):
-        command = cjv_commands.RehashCommand(citymodel, output)
-        command.execute()
-    return processor
 
+# Commit logic
 @cli.command()
 @click.argument("filename", type=click.Path(exists=True))
 @click.pass_context
@@ -195,57 +149,121 @@ def commit(ctx, new_version, author, message):
             command = cjv_commands.StoreCommand(new_citymodel, 
                                                 diff_results,
                                                 objects, 
-                                                version.versioned_objects_mapping)
+                                                version)
             commit_name = command.execute()
 
         # Overwriting to ouput file.
         branch_path.write_text(f"{commit_name}\n")
         click.echo(f"\n Saving commit...{commit_name}")
 
-def print_branches(ctx, param, value):
-    """Lists the branches available in the file"""
-    def list_processor(citymodel):
-        click.echo("The following branches are available:")
-
-        for b in citymodel.versioning.branches:
-            click.echo(f"- {b}")
-
-    process_pipeline(list_processor, ctx.obj["filename"])
-
-    ctx.exit()
 
 @cli.command()
-@click.option('-d', '--delete', is_flag=True, help="delete the branch")
-@click.argument('branch_name')
-@click.argument('ref', default='main', required=False)
-@click.option('-o', '--output')
-@click.option('--list-branches', is_flag=True, help="list all branches")
+@click.argument('ref')
 @click.pass_context
-def branch(context, delete, list_branches, branch_name, ref, output):
-    """Create or delete branches.
-
-    BRANCH is the name of the branch.
-
-    REF will be used as base if a branch is
-    created (default is 'main', if not provided)
+def checkout(ctx, ref):
     """
-    if output is None:
-        output = context.obj["filename"]
+    Extract a version from a specific commit.
 
-    def delete_processor(citymodel):
-        command = cjv_commands.BranchDeleteCommand(citymodel, branch_name, output)
+    REF: is a ref to a commit (id, tag or branch name).
+    """
+
+    output = ctx.obj["root"]
+
+    versioning = ctx.obj["versioning"]
+
+    version_hash = versioning.resolve_ref(ref)
+
+    version = versioning.get_version(version_hash)
+
+    mapping = version.all_versioned_objects_mapping
+
+    retrieve = cjv_commands.RetrieveCommand(output, mapping)
+
+    retrieve.execute()
+
+    click.echo("\n Storing {output} ...".format(output=output))
+
+
+# Branch logic
+@cli.command()
+@click.option('-d', '--delete', is_flag=True, help='Delete BRANCH_NAME.')
+@click.argument('branch_name', required=False)
+@click.argument('ref', required=False)
+@click.pass_context
+def branch(ctx, delete, branch_name, ref):
+    """List, create, or delete local branches.
+
+    With no arguments, list branches and mark the current branch with *.
+    With BRANCH_NAME, create a branch at REF (defaults to HEAD).
+    """
+
+    if delete and (branch_name is None or ref is not None):
+        raise click.UsageError("Use --delete with exactly one branch name.")
+
+    repository = ctx.obj["repository"]
+    try:
+        if delete:
+            cjv_commands.BranchDeleteCommand(repository, branch_name).execute()
+            click.echo(f"Deleted branch '{branch_name}'.")
+        elif branch_name is None:
+            for name, current in cjv_commands.BranchCommand.list_branches(repository):
+                marker = "*" if current else " "
+                styled_name = click.style(name, fg="green") if current else click.style(name, fg="black")
+                click.echo(f"{marker} {styled_name}")
+        else:
+            start_ref = "HEAD" if ref is None else ref
+            command = cjv_commands.BranchCommand(repository, branch_name, start_ref)
+            commit_id = command.execute()
+            click.echo(f"Created branch '{branch_name}' at {commit_id}.")
+    except (OSError, ValueError) as error:
+        raise click.ClickException(str(error)) from error
+
+
+
+@cli.command()
+@click.option('-c', '--create', is_flag=True, help='Create BRANCH_NAME before switching.')
+@click.argument('branch_name')
+@click.argument('ref', required=False)
+@click.pass_context
+def switch(ctx, create, branch_name, ref):
+    """Switch the current branch to BRANCH_NAME.
+
+    With --create, start the new branch at REF (defaults to HEAD).
+    """
+    command = cjv_commands.SwitchCommand(ctx.obj["repository"], branch_name,
+                                         create=create, ref=ref)
+    try:
         command.execute()
+    except (OSError, ValueError) as error:
+        raise click.ClickException(str(error)) from error
 
-    def create_processor(citymodel):
-        command = cjv_commands.BranchCommand(citymodel, ref, branch_name, output)
-        command.execute()
-
-    if delete:
-        return delete_processor
-    elif list_branches:
-        click.echo("Here are the branches:")
+    if create:
+        click.echo(f"Switched to new branch '{branch_name}'.")
     else:
-        return create_processor
+        click.echo(f"Switched to branch '{branch_name}'.")
+
+
+@cli.command()
+@click.option('-a', '--annotate', is_flag=True, help='Create an annotated tag.')
+@click.option('-m', '--message', help='Message for an annotated tag.')
+@click.argument('tag_name')
+@click.argument('ref', default='HEAD', required=False)
+@click.pass_context
+def tag(ctx, annotate, message, tag_name, ref):
+    """Tag the commit at REF (defaults to HEAD).
+
+    Create a lightweight tag by default. Use -a with -m for an annotated tag.
+    """
+    command = cjv_commands.TagCommand(ctx.obj["repository"], tag_name, ref,
+                                      annotate=annotate, message=message)
+    try:
+        commit_id = command.execute()
+    except (OSError, ValueError) as error:
+        raise click.ClickException(str(error)) from error
+
+    kind = "annotated" if annotate else "lightweight"
+    click.echo(f"Created {kind} tag '{tag_name}' at {commit_id}.")
+
 
 @cli.command()
 @click.argument('source_branch')
@@ -275,6 +293,22 @@ def merge(context, source_branch, dest_branch, author, output):
         citymodel.save(output)
 
     return processor
+
+
+@cli.command()
+@click.argument('dest_ref')
+@click.argument('source_ref')
+@click.pass_context
+def diff(ctx, dest_ref, source_ref):
+    """Show changes from SOURCE_REF to DEST_REF.
+
+    Both refs can be HEAD, branch names, tag names, or full commit IDs.
+    """
+    command = cjv_commands.DiffCommand(ctx.obj["repository"], dest_ref, source_ref)
+    try:
+        command.execute()
+    except (OSError, ValueError) as error:
+        raise click.ClickException(str(error)) from error
 
     
 if __name__ == "__main__":

@@ -14,7 +14,7 @@ import cityjson.storage as cjs
 import helper_functions.utils as util
 import helper_functions.storing as store
 import helper_functions.writing as write
-#from helper_functions.graph import GraphHistoryLog, History, SimpleHistoryLog
+import helper_functions.graph as graph
 #from cityjson.versioning import VersionedCityJSON, SimpleVersionDiff, VersionedCityObject
 
 from cjio import cityjson
@@ -23,140 +23,33 @@ from deepdiff import DeepDiff, Delta
 init()
 
 class LogCommand:
-    """Class that implements the log command."""
+    """Show the history reachable from refs in a local CJV repository."""
 
     def __init__(self, repository, refs, graph=False):
-        self._repo = repository
+        self._repo = Path(repository)
         self._refs = refs
         self._graph = graph
 
     def set_refs(self, refs):
-        """Set the refs to be used as end-points of the output graph."""
+        """Set the starting points for the history."""
         self._refs = refs
 
     def execute(self):
-        """Executes the log command, printing the graph of history."""
+        """Resolve the requested refs and print their commit history."""
+        refs = self._refs or ("HEAD",)
+        try:
+            head_id, head_ref = store.resolve_head(self._repo)
+        except (FileNotFoundError, ValueError):
+            if "HEAD" in refs:
+                raise
+            head_id, head_ref = None, None
 
-        version_count = len(self._repository.versioning.versions)
-        if version_count > 0:
-            print("Found {}{}{} versions.\n".format(Fore.GREEN,
-                                                    version_count,
-                                                    Style.RESET_ALL))
-        else:
-            print("No versions found. Doei!")
-            return
+        tips = (head_id if ref == "HEAD" else store.resolve_ref(self._repo, ref)
+                for ref in refs)
+        commit_ids = (tip for tip in tips if tip is not None)
+        commits = graph.ordered_history(self._repo / "objects", commit_ids)
+        graph.print_history(commits, self._graph, head_id=head_id, head_ref=head_ref)
 
-        history = History(self._citymodel)
-        for ref in self._refs:
-            history.add_versions(self._citymodel.versioning.resolve_ref(ref))
-
-        if self._graph:
-            logger = GraphHistoryLog(history)
-        else:
-            logger = SimpleHistoryLog(history)
-
-        logger.print_all()
-
-class DiffCommand:
-    """Class that implements the diff command."""
-
-    def __init__(self, citymodel: 'VersionedCityJSON', new_version, old_version):
-        self._citymodel = citymodel
-        self._new_version = new_version
-        self._old_version = old_version
-
-    def execute(self):
-        """Executes the diff command."""
-        cm = self._citymodel
-
-        new_version = cm.versioning.get_version(self._new_version)
-        old_version = cm.versioning.get_version(self._old_version)
-
-        diff = SimpleVersionDiff(old_version, new_version)
-        result = diff.compute()
-
-        print("This is the diff between {commit_color}{new_version}"
-              "{reset_style} and {commit_color}{old_version}{reset_style}"
-              .format(new_version=new_version.name,
-                      old_version=old_version.name,
-                      commit_color=Fore.YELLOW,
-                      reset_style=Style.RESET_ALL))
-
-        result.print()
-
-class RehashCommand:
-    """Class that implements the rehash command."""
-
-    def __init__(self, citymodel: 'VersionedCityJSON', output_file):
-        self._citymodel = citymodel
-        self._output = output_file
-
-    def execute(self):
-        """Executes the rehash command."""
-        cm = self._citymodel
-
-        # To keep the mapping between old and new keys
-        keypairs = {}
-        ver_keypairs = {}
-
-        print ("City Objects:")
-
-        # Re-hash the city objects
-        new_cityobjects = {}
-        for obj_key, obj in cm.cityobjects.items():
-            #TODO Later we'll have to do that first for the second-layer objects
-            # and then for first ones
-            new_key = util.get_hash_of_object(obj)
-            print("{newkey} <- {oldkey}".format(newkey=new_key, oldkey=obj_key))
-            keypairs[obj_key] = new_key
-
-            new_cityobjects[new_key] = cm.cityobjects[obj_key]
-
-        print("Versions:")
-
-        history = History(cm)
-        for branch, version in cm.versioning.branches.items():
-            history.add_versions(version.name)
-
-        dag = history.dag
-
-        new_versions = {}
-        sorted_keys = list(nx.topological_sort(dag))
-        for ver_key in sorted_keys:
-            version = cm.versioning.versions[ver_key]
-            new_objects = []
-            for obj_key in version.versioned_objects:
-                new_objects.append(keypairs[obj_key])
-            version.data["objects"] = new_objects
-
-            if version.has_parents:
-                new_parents = []
-                for parent in version.parents:
-                    new_parents.append(ver_keypairs[parent.name])
-                version.data["parents"] = new_parents
-
-            new_key = util.get_hash_of_object(version.data)
-            print("{newkey} <- {oldkey}".format(newkey=new_key, oldkey=ver_key))
-
-            new_versions[new_key] = version.data
-            ver_keypairs[ver_key] = new_key
-
-        new_branches = {}
-        for branch, version in cm.versioning.branches.items():
-            new_branches[branch] = ver_keypairs[version.name]
-
-        new_tags = {}
-        for tag, version in cm.versioning.tags.items():
-            new_tags[tag] = ver_keypairs[version.name]
-
-        cm.cityobjects = new_cityobjects
-        cm.data["versioning"]["versions"] = new_versions
-        cm.data["versioning"]["branches"] = new_branches
-        cm.data["versioning"]["tags"] = new_tags
-
-        print("Saving as {0}...".format(self._output))
-        with open(self._output, "w") as outfile:
-            json.dump(cm.data, outfile)
 
 class CommitCommand:
     """Class that implements the commit command."""
@@ -247,205 +140,6 @@ class CommitCommand:
 
         return new_version, result
 
-class BranchCommand:
-    """Class that creates a branch at a given ref"""
-
-    def __init__(self, citymodel: 'VersionedCityJSON', ref, branch_name, output_file):
-        self._citymodel = citymodel
-        self._ref = ref
-        self._branch_name = branch_name
-        self._output_file = output_file
-
-    def set_ref(self, ref):
-        """Set the ref to be used as point for the new branch."""
-        self._ref = ref
-
-    def execute(self):
-        """Executes the branch command."""
-        vcm = self._citymodel
-
-        version = util.find_version_from_ref(self._ref, vcm["versioning"])
-
-        if util.is_ref_branch(self._branch_name, vcm["versioning"]):
-            print("Branch '{branch}' already exists! "
-                  "Nothing to do.".format(branch=self._branch_name))
-            return
-
-        print("Creating '{branch}' at"
-              " {version}...".format(branch=self._branch_name, version=version))
-
-        vcm["versioning"]["branches"][self._branch_name] = version
-
-        print("Saving file at {filename}...".format(filename=self._output_file))
-
-        vcm.save(self._output_file)
-
-        print("Done! Tot ziens.")
-
-class BranchDeleteCommand:
-    """Class that deletes a branch"""
-
-    def __init__(self, citymodel: 'VersionedCityJSON', branch_name, output_file):
-        self._citymodel = citymodel
-        self._branch_name = branch_name
-        self._output_file = output_file
-
-    def execute(self):
-        """Executes the delete branch command."""
-        vcm = self._citymodel
-
-        if not util.is_ref_branch(self._branch_name, vcm["versioning"]):
-            print("Branch '{branch}' does not exist! "
-                  "Nothing to do.".format(branch=self._branch_name))
-            return
-
-        del vcm["versioning"]["branches"][self._branch_name]
-
-        print("Saving file at {filename}...".format(filename=self._output_file))
-
-        vcm.save(self._output_file)
-
-        print("Done! Tot ziens.")
-
-class MergeBranchesCommand:
-    """Class that merges two branches"""
-
-    def __init__(self, citymodel: 'VersionedCityJSON', source_branch, dest_branch, author, output):
-        self._citymodel = citymodel
-        self._source_branch = source_branch
-        self._dest_branch = dest_branch
-        self._author = author
-        self._output_file = output
-
-    @staticmethod
-    def is_conflict(diff1: DeepDiff, diff2: DeepDiff) -> bool:
-        """Returns true if the two diffs are actually conflicting"""
-        paths1 = set([path for cat in diff1.to_dict() for path in diff1[cat]])
-        paths2 = set([path for cat in diff2.to_dict() for path in diff2[cat]])
-
-        return len(paths1.intersection(paths2)) > 0
-
-    def execute(self):
-        """Executers the merge command."""
-        vcm = self._citymodel
-        source_branch = self._source_branch
-        dest_branch = self._dest_branch
-
-        source_version = vcm.versioning.get_version(source_branch)
-        dest_version = vcm.versioning.get_version(dest_branch)
-
-        if source_version.name == dest_version.name:
-            print("This is the same version. Nothing to do here...")
-            return
-
-        # Build a DAG that contains the two given refs
-        history = History(vcm)
-        history.add_versions(source_version.name)
-        history.add_versions(dest_version.name)
-
-        dag = history.dag
-
-        if dest_version.name in nx.ancestors(dag, source_version.name):
-            print("{dest_ref} is earlier than {source_ref}! "
-                  "Can't do this.".format(dest_ref=dest_branch,
-                                          source_ref=source_branch))
-            return
-
-        common_ancestor = nx.lowest_common_ancestor(dag,
-                                                    source_version.name,
-                                                    dest_version.name)
-
-        print("Common ancestor: {}".format(common_ancestor))
-
-        ancestor_version = vcm.versioning.get_version(common_ancestor)
-
-        diff = SimpleVersionDiff(ancestor_version, source_version)
-        source_changes = diff.compute()
-
-        diff = SimpleVersionDiff(ancestor_version, dest_version)
-        dest_changes = diff.compute()
-
-        source_ids_changed = (set(k for k in source_changes.changed)
-                              .union(set(k for k in source_changes.added))
-                              .union(set(k for k in source_changes.removed)))
-        dest_ids_changed = (set(k for k in dest_changes.changed)
-                            .union(set(k for k in dest_changes.added))
-                            .union(set(k for k in dest_changes.removed)))
-
-        # Compute candidate conflicts
-        conflicts = source_ids_changed.intersection(dest_ids_changed)
-
-        # Remove changes that aren't conflicts
-        both_changed = (set(k for k in source_changes.changed)
-                        .intersection(set(k for k in dest_changes.changed)))
-
-        resolved = {}
-        for co_id in both_changed:
-            common_obj = source_changes.changed[co_id]["source"].data
-            left_dest = source_changes.changed[co_id]["dest"].data
-            right_dest = dest_changes.changed[co_id]["dest"].data
-
-            left_diff = DeepDiff(common_obj, left_dest)
-            right_diff = DeepDiff(common_obj, right_dest)
-
-            if not self.is_conflict(left_diff, right_diff):
-                # print(f"Conflicts on {co_id} can be resolved...")
-                conflicts.remove(co_id)
-
-                delta = Delta(left_diff)
-                new_obj = common_obj + delta
-
-                delta = Delta(right_diff)
-                new_obj = new_obj + delta
-
-                new_versioned_obj = VersionedCityObject(cjm.CityObject(new_obj, name=co_id))
-                resolved[co_id] = new_versioned_obj
-
-        if len(conflicts) > 0:
-            print("There are conflicts!")
-
-            for c in conflicts:
-                print(f"- {c}")
-            print("Forgive me for not being able to resolve them right now...")
-            return
-
-        new_version = cjv.Version(vcm.versioning, {
-            "author": self._author,
-            "date": datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
-            "message": "Merge {} to {}".format(source_branch, dest_branch),
-            "parents": [source_version.name, dest_version.name],
-            "objects": {}
-        })
-
-        objects = (set(k for k in source_version.versioned_objects)
-                   .intersection(set(k for k in dest_version.versioned_objects)))
-
-        for obj in objects:
-            new_version.add_cityobject(obj)
-
-        for co_id, obj in source_changes.changed.items():
-            if not co_id in resolved:
-                new_version.add_cityobject(obj["dest"])
-        for co_id, obj in dest_changes.changed.items():
-            if not co_id in resolved:
-                new_version.add_cityobject(obj["dest"])
-        for obj in source_changes.added.values():
-            new_version.add_cityobject(obj)
-        for obj in dest_changes.added.values():
-            new_version.add_cityobject(obj)
-        
-        for obj in resolved.values():
-            new_version.add_cityobject(obj)
-
-        new_version.name = new_version.hash()
-        vcm.versioning.add_version(new_version)
-
-        if vcm.versioning.is_branch(dest_branch):
-            print("Moving {} to {}".format(dest_branch, new_version.name))
-            vcm.versioning.set_branch(dest_branch, new_version)
-
-        print("Saving to {0}...".format(self._output_file))
-        vcm.save(self._output_file)
 
 class StoreCommand:
     """Class that implements storing a CityJSON file to the local storage."""
@@ -454,7 +148,7 @@ class StoreCommand:
         self._citymodel = citymodel
         self._changes = changes
         self._objects = objects 
-        self._version_mapping = version
+        self._version = version
 
     def blob(self, output_dir):
         """Executes the store command."""
@@ -473,6 +167,8 @@ class StoreCommand:
         for building_id in removed_buildings:
             if building_id in cm.cityobjects.keys():
                 cm.cityobjects.delete(building_id)
+
+        mapping = self._version.versioned_objects_mapping
 
         # Splits all CityJSONSequence features into separate files
         with store.open_cityjson_sequence(cm) as sequence:
@@ -497,7 +193,7 @@ class StoreCommand:
                 data = json.loads(line)
                 name = data["id"]
                 if name in cm.cityobjects.keys():
-                    blob = cjs.BlobObject(data=data, name=name, id=self._version_mapping[name])
+                    blob = cjs.BlobObject(data=data, name=name, id=mapping[name])
 
                     blob.write_meta(meta_id)
 
@@ -510,7 +206,9 @@ class StoreCommand:
                         blob.write_binary(out_file_binary, compressed)
             
     def tree(self, output_dir):
-        tree = cjs.TreeObject(self._version_mapping)
+        mapping = self._version.versioned_objects_mapping
+
+        tree = cjs.TreeObject(mapping)
 
         compressed = tree.encode()
 
@@ -549,6 +247,7 @@ class StoreCommand:
             commit_name = self.commit(output_dir,tree)  
 
         return commit_name
+
 
 class RetrieveCommand:
     """Class that implements retrieving versioned cityobjects from local storage."""
@@ -703,3 +402,336 @@ class RetrieveCommand:
 
         # run commit command
         self.commit
+
+
+class BranchCommand:
+    """Create and list local branch refs."""
+
+    def __init__(self, repository, branch_name, ref="HEAD"):
+        self._repo = Path(repository)
+        self._branch_name = branch_name
+        self._ref = ref
+
+    def set_ref(self, ref):
+        """Set the starting ref for the new branch."""
+        self._ref = ref
+
+    @staticmethod
+    def list_branches(repository):
+        """Return local branch names and whether each is the current branch."""
+        repository = Path(repository)
+        _, head_ref = store.resolve_head(repository)
+        heads = repository / "refs" / "heads"
+        names = []
+        for path in heads.rglob("*"):
+            relative = path.relative_to(heads)
+            if path.is_file() and not any(part.startswith(".") for part in relative.parts):
+                names.append(relative.as_posix())
+        return [(name, head_ref == f"refs/heads/{name}") for name in sorted(names)]
+
+    def execute(self):
+        """Create a branch at an existing commit and return its ID."""
+        path = store.branch_path(self._repo, self._branch_name)
+        commit_id = store.resolve_ref(self._repo, self._ref)
+        if commit_id is None:
+            raise ValueError("HEAD has no commits yet.")
+        store.read_commit(self._repo / "objects", commit_id)
+        try:
+            store.write_new_ref(path, commit_id)
+        except (FileExistsError, NotADirectoryError) as error:
+            raise ValueError(
+                f"Branch '{self._branch_name}' already exists or conflicts with another branch."
+            ) from error
+        return commit_id
+
+
+class BranchDeleteCommand:
+    """Delete a local branch ref."""
+
+    def __init__(self, repository, branch_name):
+        self._repo = Path(repository)
+        self._branch_name = branch_name
+
+    def execute(self):
+        """Remove the branch ref and clean up empty ref directories."""
+        path = store.branch_path(self._repo, self._branch_name)
+        _, head_ref = store.resolve_head(self._repo)
+        if head_ref == f"refs/heads/{self._branch_name}":
+            raise ValueError(f"Cannot delete the current branch '{self._branch_name}'.")
+        if not path.is_file():
+            raise ValueError(f"Branch '{self._branch_name}' does not exist.")
+
+        # A case-insensitive filesystem can resolve another spelling to the current branch.
+        if head_ref and head_ref.startswith("refs/heads/"):
+            active_path = self._repo / head_ref
+            if active_path.is_file() and path.samefile(active_path):
+                raise ValueError(f"Cannot delete the current branch '{self._branch_name}'.")
+
+        path.unlink()
+        heads = self._repo / "refs" / "heads"
+        parent = path.parent
+        while parent != heads:
+            try:
+                parent.rmdir()
+            except OSError:
+                break
+            parent = parent.parent
+
+
+class SwitchCommand:
+    """Set HEAD to a local branch, optionally creating it first."""
+
+    def __init__(self, repository, branch_name, *, create=False, ref=None):
+        self._repo = Path(repository)
+        self._branch_name = branch_name
+        self._create = create
+        self._ref = ref
+
+    def execute(self):
+        if not self._create and self._ref is not None:
+            raise ValueError("A starting ref requires --create.")
+
+        with store.update_head(self._repo, self._branch_name):
+            if self._create:
+                start_ref = "HEAD" if self._ref is None else self._ref
+                BranchCommand(self._repo, self._branch_name, start_ref).execute()
+            else:
+                branch = store.branch_path(self._repo, self._branch_name)
+                commit_id = store.get_commit_hash(branch) if branch.is_file() else None
+                if commit_id is None:
+                    raise ValueError(f"Branch '{self._branch_name}' does not exist.")
+                store.read_commit(self._repo / "objects", commit_id)
+
+
+class TagCommand:
+    """Create a lightweight or annotated tag for an existing commit."""
+
+    def __init__(self, repository, tag_name, ref="HEAD", *, annotate=False, message=None):
+        self._repo = Path(repository)
+        self._tag_name = tag_name
+        self._ref = ref
+        self._annotate = annotate
+        self._message = message
+
+    def execute(self):
+        """Write the tag ref and return the tagged commit ID."""
+        if self._annotate and (self._message is None or not self._message.strip()):
+            raise ValueError("An annotated tag requires a message (-m).")
+        if not self._annotate and self._message is not None:
+            raise ValueError("A tag message requires --annotate.")
+
+        path = store.tag_path(self._repo, self._tag_name)
+        if path.exists():
+            raise ValueError(f"Tag '{self._tag_name}' already exists.")
+
+        objects = self._repo / "objects"
+        commit_id = store.resolve_ref(self._repo, self._ref)
+        if commit_id is None:
+            raise ValueError("HEAD has no commits yet.")
+        store.read_commit(objects, commit_id)
+
+        object_id = commit_id
+        if self._annotate:
+            tag = {
+                "type": "tag",
+                "tag": self._tag_name,
+                "object": commit_id,
+                "message": self._message,
+                "date": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            }
+            object_id = store.write_tag_object(objects, tag)
+
+        try:
+            store.write_new_ref(path, object_id)
+        except (FileExistsError, NotADirectoryError) as error:
+            raise ValueError(
+                f"Tag '{self._tag_name}' already exists or conflicts with another tag."
+            ) from error
+        return commit_id
+
+
+class MergeBranchesCommand:
+    """Class that merges two branches"""
+
+    def __init__(self, citymodel: 'VersionedCityJSON', source_branch, dest_branch, author, output):
+        self._citymodel = citymodel
+        self._source_branch = source_branch
+        self._dest_branch = dest_branch
+        self._author = author
+        self._output_file = output
+
+    @staticmethod
+    def is_conflict(diff1: DeepDiff, diff2: DeepDiff) -> bool:
+        """Returns true if the two diffs are actually conflicting"""
+        paths1 = set([path for cat in diff1.to_dict() for path in diff1[cat]])
+        paths2 = set([path for cat in diff2.to_dict() for path in diff2[cat]])
+
+        return len(paths1.intersection(paths2)) > 0
+
+    def execute(self):
+        """Executers the merge command."""
+        vcm = self._citymodel
+        source_branch = self._source_branch
+        dest_branch = self._dest_branch
+
+        source_version = vcm.versioning.get_version(source_branch)
+        dest_version = vcm.versioning.get_version(dest_branch)
+
+        if source_version.name == dest_version.name:
+            print("This is the same version. Nothing to do here...")
+            return
+
+        # Build a DAG that contains the two given refs
+        history = History(vcm)
+        history.add_versions(source_version.name)
+        history.add_versions(dest_version.name)
+
+        dag = history.dag
+
+        if dest_version.name in nx.ancestors(dag, source_version.name):
+            print("{dest_ref} is earlier than {source_ref}! "
+                  "Can't do this.".format(dest_ref=dest_branch,
+                                          source_ref=source_branch))
+            return
+
+        common_ancestor = nx.lowest_common_ancestor(dag,
+                                                    source_version.name,
+                                                    dest_version.name)
+
+        print("Common ancestor: {}".format(common_ancestor))
+
+        ancestor_version = vcm.versioning.get_version(common_ancestor)
+
+        diff = SimpleVersionDiff(ancestor_version, source_version)
+        source_changes = diff.compute()
+
+        diff = SimpleVersionDiff(ancestor_version, dest_version)
+        dest_changes = diff.compute()
+
+        source_ids_changed = (set(k for k in source_changes.changed)
+                              .union(set(k for k in source_changes.added))
+                              .union(set(k for k in source_changes.removed)))
+        dest_ids_changed = (set(k for k in dest_changes.changed)
+                            .union(set(k for k in dest_changes.added))
+                            .union(set(k for k in dest_changes.removed)))
+
+        # Compute candidate conflicts
+        conflicts = source_ids_changed.intersection(dest_ids_changed)
+
+        # Remove changes that aren't conflicts
+        both_changed = (set(k for k in source_changes.changed)
+                        .intersection(set(k for k in dest_changes.changed)))
+
+        resolved = {}
+        for co_id in both_changed:
+            common_obj = source_changes.changed[co_id]["source"].data
+            left_dest = source_changes.changed[co_id]["dest"].data
+            right_dest = dest_changes.changed[co_id]["dest"].data
+
+            left_diff = DeepDiff(common_obj, left_dest)
+            right_diff = DeepDiff(common_obj, right_dest)
+
+            if not self.is_conflict(left_diff, right_diff):
+                # print(f"Conflicts on {co_id} can be resolved...")
+                conflicts.remove(co_id)
+
+                delta = Delta(left_diff)
+                new_obj = common_obj + delta
+
+                delta = Delta(right_diff)
+                new_obj = new_obj + delta
+
+                new_versioned_obj = VersionedCityObject(cjm.CityObject(new_obj, name=co_id))
+                resolved[co_id] = new_versioned_obj
+
+        if len(conflicts) > 0:
+            print("There are conflicts!")
+
+            for c in conflicts:
+                print(f"- {c}")
+            print("Forgive me for not being able to resolve them right now...")
+            return
+
+        new_version = cjv.Version(vcm.versioning, {
+            "author": self._author,
+            "date": datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+            "message": "Merge {} to {}".format(source_branch, dest_branch),
+            "parents": [source_version.name, dest_version.name],
+            "objects": {}
+        })
+
+        objects = (set(k for k in source_version.versioned_objects)
+                   .intersection(set(k for k in dest_version.versioned_objects)))
+
+        for obj in objects:
+            new_version.add_cityobject(obj)
+
+        for co_id, obj in source_changes.changed.items():
+            if not co_id in resolved:
+                new_version.add_cityobject(obj["dest"])
+        for co_id, obj in dest_changes.changed.items():
+            if not co_id in resolved:
+                new_version.add_cityobject(obj["dest"])
+        for obj in source_changes.added.values():
+            new_version.add_cityobject(obj)
+        for obj in dest_changes.added.values():
+            new_version.add_cityobject(obj)
+        
+        for obj in resolved.values():
+            new_version.add_cityobject(obj)
+
+        new_version.name = new_version.hash()
+        vcm.versioning.add_version(new_version)
+
+        if vcm.versioning.is_branch(dest_branch):
+            print("Moving {} to {}".format(dest_branch, new_version.name))
+            vcm.versioning.set_branch(dest_branch, new_version)
+
+        print("Saving to {0}...".format(self._output_file))
+        vcm.save(self._output_file)
+
+
+class DiffCommand:
+    """Compare the CityObject entries of two stored commits."""
+
+    def __init__(self, repository, dest_ref, source_ref):
+        self._repo = Path(repository)
+        self._dest_ref = dest_ref
+        self._source_ref = source_ref
+
+    def execute(self):
+        """Print and return the changes from source to destination."""
+        dest_id = store.resolve_ref(self._repo, self._dest_ref)
+        source_id = store.resolve_ref(self._repo, self._source_ref)
+        if dest_id is None or source_id is None:
+            raise ValueError("HEAD has no commits yet.")
+
+        objects = self._repo / "objects"
+        source_commit = store.read_commit(objects, source_id)
+        dest_commit = source_commit if dest_id == source_id else store.read_commit(objects, dest_id)
+        source_tree = source_commit["objects"]
+        dest_tree = dest_commit["objects"]
+        source = store.read_tree(objects, source_tree)
+        dest = source if dest_tree == source_tree else store.read_tree(objects, dest_tree)
+
+        result = cjv.VersionsDiffResult()
+        for object_id in sorted(source.keys() | dest.keys()):
+            old_hash = source.get(object_id)
+            new_hash = dest.get(object_id)
+            if old_hash is None:
+                result.added[object_id] = new_hash
+            elif new_hash is None:
+                result.removed[object_id] = old_hash
+            elif old_hash != new_hash:
+                result.changed[object_id] = {"source": old_hash, "dest": new_hash}
+            else:
+                result.unchanged[object_id] = old_hash
+
+        color = Fore.YELLOW
+        reset = Style.RESET_ALL
+        print(f"Changes from {color}{source_id}{reset} to {color}{dest_id}{reset}")
+        if result.added or result.removed or result.changed:
+            result.print()
+        else:
+            print("No changes.")
+        return result

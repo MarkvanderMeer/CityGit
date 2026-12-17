@@ -40,24 +40,9 @@ def simulate_compressing(data):
         print("Error during decompression:", e)
         raise
 
-def decompressioning(data):
-    try:
-        decompressed = validate_decompression(data)
-        # Process the decompressed data
-    except (ValueError, zlib.error) as e:
-        if "Incorrect header check" in str(e):
-            # Handle the error
-            print("Error: Incorrect header check. The compressed data may be corrupted or in the wrong format.")
-        else:
-            # Handle other zlib errors
-            print("Error:", e)
-    return decompressed
-
 def read_data(file_path):
-    with open(file_path, "rb") as f:
-        data = f.read()
-        decompressed = decompressioning(data)
-    return decompressed
+    with open(file_path, "rb") as file:
+        return validate_decompression(file.read())
 
 def dir_naming(name):
     """Returns the name of the sub-directory and the actual file name"""
