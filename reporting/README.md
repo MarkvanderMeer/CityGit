@@ -16,7 +16,7 @@
     - [x] Commit Command 
     - [x] Diff Command
     - [ ] Checkout Command
-    - [ ] Merge Command
+    - [x] Merge Command
 - [x] Investigate: make repository class to deal with reading and writing of repo info
 - [x] Modify the Version class correctly
   - [x] Deal with branches

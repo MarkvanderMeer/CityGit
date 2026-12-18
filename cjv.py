@@ -152,9 +152,15 @@ def commit(ctx, new_version, author, message):
                                                 version)
             commit_name = command.execute()
 
-        # Overwriting to ouput file.
-        branch_path.write_text(f"{commit_name}\n")
-        click.echo(f"\n Saving commit...{commit_name}")
+            try:
+                with store.checked_branches({branch_path: commit_hash}):
+                    if commit_hash is None:
+                        store.write_new_ref(branch_path, commit_name)
+                    else:
+                        store.replace_branch(branch_path, commit_name)
+            except (OSError, ValueError) as error:
+                raise click.ClickException(str(error)) from error
+            click.echo(f"\n Saving commit...{commit_name}")
 
 
 @cli.command()
@@ -265,34 +271,30 @@ def tag(ctx, annotate, message, tag_name, ref):
     click.echo(f"Created {kind} tag '{tag_name}' at {commit_id}.")
 
 
+# Merge command now does merges based on hash
+# In the future it should check changes to geometry and attributes.
 @cli.command()
-@click.argument('source_branch')
-@click.argument('dest_branch', default = 'main')
-@click.option('-a', '--author', prompt='Provide your name', help='name of the author')
-@click.option('-o', '--output')
+@click.argument('source')
+@click.argument('dest_branch', default='main')
+@click.option('-a', '--author', help='Author of a merge commit.')
+@click.option('--expect', help='Source and destination commit IDs from the conflict report.')
+@click.option('--resolve', multiple=True, metavar='ID=CHOICE',
+              help='Resolve a feature with source, destination, or delete. Requires --expect.')
 @click.pass_context
-def merge(context, source_branch, dest_branch, author, output):
-    """Merges a branch to another one.
+def merge(ctx, source, dest_branch, author, expect, resolve):
+    """Merge a local branch or full commit ID into DEST_BRANCH (default: main).
 
-    SOURCE_BRANCH is the branch to merge.
-
-    DEST_BRANCH is the branch to get the changes
-    of SOURCE_BRANCH (default is 'main')
+    The merge compares stored feature hashes. To resolve a conflict, retry
+    with the reported --expect value and a --resolve choice for each feature.
     """
-    if output is None:
-        output = context.obj["filename"]
-
-    def processor(citymodel: 'VersionedCityJSON'):
-        command = cjv_commands.MergeBranchesCommand(citymodel,
-                                                source_branch,
-                                                dest_branch,
-                                                author,
-                                                output)
+    command = cjv_commands.MergeBranchesCommand(
+        ctx.obj["repository"], source, dest_branch, author=author,
+        resolutions=resolve, expected_tips=expect,
+    )
+    try:
         command.execute()
-
-        citymodel.save(output)
-
-    return processor
+    except (OSError, ValueError) as error:
+        raise click.ClickException(str(error)) from error
 
 
 @cli.command()

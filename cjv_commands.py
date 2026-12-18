@@ -5,6 +5,8 @@ import json
 import shutil
 from pathlib import Path
 
+import click
+
 import networkx as nx
 from colorama import Fore, Style, init
 
@@ -18,7 +20,6 @@ import helper_functions.graph as graph
 #from cityjson.versioning import VersionedCityJSON, SimpleVersionDiff, VersionedCityObject
 
 from cjio import cityjson
-from deepdiff import DeepDiff, Delta
 
 init()
 
@@ -120,7 +121,7 @@ class CommitCommand:
         if (len(result.added) == 0 and
                 len(result.removed) == 0 and
                 len(result.changed) == 0):
-            print("Nothing changed! Skipping this...")
+            click.echo("Nothing changed! Skipping this...")
             return None, None
 
         # In case hash changes while there is no change.
@@ -185,7 +186,7 @@ class StoreCommand:
             out_file_binary = write.set_dir(output_dir, meta_id)
 
             if not out_file_binary.exists():
-                print(f"Storing {blob.name} in {blob.id}")
+                click.echo(f"Storing {blob.name} in {blob.id}")
                 blob.write_binary(file=out_file_binary, data=compressed)
 
             # Iterate over hash name and compressions
@@ -202,7 +203,7 @@ class StoreCommand:
                     out_file_binary = write.set_dir(output_dir, blob.id)
 
                     if not out_file_binary.exists():
-                        print(f"Storing {blob.name} in {blob.id}")
+                        click.echo(f"Storing {blob.name} in {blob.id}")
                         blob.write_binary(out_file_binary, compressed)
             
     def tree(self, output_dir):
@@ -215,7 +216,7 @@ class StoreCommand:
         out_file_binary = write.set_dir(output_dir, tree.name)
 
         if not out_file_binary.exists():
-            print(f"Storing tree in {tree.name}")
+            click.echo(f"Storing tree in {tree.name}")
             tree.write_binary(out_file_binary, compressed)
 
         return tree.name
@@ -232,7 +233,7 @@ class StoreCommand:
         out_file_binary = write.set_dir(output_dir, commit.name)
 
         if not out_file_binary.exists():
-            print(f"Storing commit in {commit.name}")
+            click.echo(f"Storing commit in {commit.name}")
             commit.write_binary(out_file_binary, compressed)
 
         return commit.name
@@ -297,11 +298,11 @@ class RetrieveCommand:
                 with open(property_path, "w") as f:
                     f.write(json_property + "\n")
                 
-                print(f"New property file written at {property_path}")
+                click.echo(f"New property file written at {property_path}")
 
             with open(property_path, "a") as f:
                     f.write(json_object_str + "\n")
-            print(f"Written file {building} & {hash}")
+            click.echo(f"Written file {building} & {hash}")
 
         #TODO: Delete temp dir after info is loaded.
 
@@ -315,8 +316,8 @@ class RetrieveCommand:
 
             temp_output = (file_path_2).with_suffix(".json")
 
-            print("input location {input}".format(input=input))
-            print("output location {temp_output}".format(temp_output=temp_output))
+            click.echo("input location {input}".format(input=input))
+            click.echo("output location {temp_output}".format(temp_output=temp_output))
 
             cjseq = cjs.SequencesToCityJSON(
                 input_file = input, 
@@ -324,11 +325,11 @@ class RetrieveCommand:
             )
             cjseq.convert()
 
-            print("Succesfully converted {jsonl} to {json}!".format(jsonl=file_path,
+            click.echo("Succesfully converted {jsonl} to {json}!".format(jsonl=file_path,
                                                                     json=temp_output))
 
         files = sorted(temp_path_2.glob("*.json"))  
-        print(files[0])
+        click.echo(files[0])
 
         # Merge results if needed
         if len(properties_hashes) > 1:
@@ -346,7 +347,7 @@ class RetrieveCommand:
 
                 cm1.merge([cm2])
 
-                print("Succesfully merged cm1 and cm2")
+                click.echo("Succesfully merged cm1 and cm2")
 
                 files = sorted(temp_path.glob("*.json"))
 
@@ -359,7 +360,7 @@ class RetrieveCommand:
 
         blob_object = write.read_object(self._objects, name)
 
-        print(f"Blob object retrieved: {blob_object["id"]}\n")
+        click.echo(f"Blob object retrieved: {blob_object["id"]}\n")
 
         return blob_object
 
@@ -367,7 +368,7 @@ class RetrieveCommand:
 
         tree_object = write.read_object(self._objects, name)
 
-        print(f"Tree object retrieved: {tree_object}\n")
+        click.echo(f"Tree object retrieved: {tree_object}\n")
 
         return tree_object
 
@@ -384,7 +385,7 @@ class RetrieveCommand:
 
             commit_object = cjs.CommitObject(version=commit_object, tree=tree_id, name=name)
 
-            print(f"Commit object retrieved: {commit_object}\n")
+            click.echo(f"Commit object retrieved: {commit_object}\n")
             
             return commit_object
         else:
@@ -467,7 +468,8 @@ class BranchDeleteCommand:
             if active_path.is_file() and path.samefile(active_path):
                 raise ValueError(f"Cannot delete the current branch '{self._branch_name}'.")
 
-        path.unlink()
+        with store.lock_branch(path):
+            path.unlink()
         heads = self._repo / "refs" / "heads"
         parent = path.parent
         while parent != heads:
@@ -551,144 +553,153 @@ class TagCommand:
 
 
 class MergeBranchesCommand:
-    """Class that merges two branches"""
+    """Merge a commit into a local branch using stored feature hashes."""
 
-    def __init__(self, citymodel: 'VersionedCityJSON', source_branch, dest_branch, author, output):
-        self._citymodel = citymodel
-        self._source_branch = source_branch
+    def __init__(self, repository, source, dest_branch, *, author=None, resolutions=(),
+                 expected_tips=None):
+        self._repo = Path(repository)
+        self._source = source
         self._dest_branch = dest_branch
         self._author = author
-        self._output_file = output
+        self._resolutions = resolutions
+        self._expected_tips = expected_tips
 
     @staticmethod
-    def is_conflict(diff1: DeepDiff, diff2: DeepDiff) -> bool:
-        """Returns true if the two diffs are actually conflicting"""
-        paths1 = set([path for cat in diff1.to_dict() for path in diff1[cat]])
-        paths2 = set([path for cat in diff2.to_dict() for path in diff2[cat]])
+    def _merge_base(dag, source_id, dest_id):
+        # Edges point from a commit to its parents.
+        common = nx.descendants(dag, source_id) & nx.descendants(dag, dest_id)
+        bases = [commit_id for commit_id in common
+                 if not any(child in common for child in dag.predecessors(commit_id))]
+        if not bases:
+            raise ValueError("The branches have no common ancestor.")
+        if len(bases) > 1:
+            raise ValueError(f"Multiple merge bases: {', '.join(sorted(bases))}.")
+        return bases[0]
 
-        return len(paths1.intersection(paths2)) > 0
+    @staticmethod
+    def _merge_trees(base, dest, source):
+        # CityObject IDs sharing a feature blob must be selected together. A move
+        # between features also links the old and new groups through the moved ID.
+        features = nx.Graph()
+        for tree in (base, dest, source):
+            first_id = {}
+            features.add_nodes_from(tree)
+            for object_id, blob_id in tree.items():
+                sibling = first_id.setdefault(blob_id, object_id)
+                if sibling != object_id:
+                    features.add_edge(sibling, object_id)
+
+        merged = {}
+        conflicts = {}
+        for group in nx.connected_components(features):
+            ids = tuple(sorted(group))
+            base_entries, dest_entries, source_entries = (
+                {key: tree[key] for key in ids if key in tree} for tree in (base, dest, source)
+            )
+            if dest_entries == source_entries or source_entries == base_entries:
+                merged.update(dest_entries)
+            elif dest_entries == base_entries:
+                merged.update(source_entries)
+            else:
+                conflicts[ids] = (base_entries, dest_entries, source_entries)
+        return merged, conflicts
+
+    def _resolve_conflicts(self, merged, conflicts, tips):
+        conflict_by_id = {key: group for group in conflicts for key in group}
+        chosen = {}
+        for resolution in self._resolutions:
+            object_id, _, choice = resolution.rpartition("=")
+            if not object_id or choice not in {"source", "destination", "delete"}:
+                raise ValueError(f"Invalid resolution '{resolution}'. Use ID=source, "
+                                 "ID=destination, or ID=delete.")
+            group = conflict_by_id.get(object_id)
+            if group is None:
+                raise ValueError(f"CityObject '{object_id}' has no conflict to resolve.")
+            if chosen.setdefault(group, choice) != choice:
+                raise ValueError(f"Conflicting choices for the feature containing '{object_id}'.")
+
+        for group, choice in chosen.items():
+            _, dest, source = conflicts[group]
+            if choice == "source":
+                merged.update(source)
+            elif choice == "destination":
+                merged.update(dest)
+
+        remaining = conflicts.keys() - chosen.keys()
+        if remaining:
+            lines = ["Merge conflicts:"]
+            for group in sorted(remaining):
+                if len(group) > 1:
+                    lines.append("  Linked CityObjects (resolve together):")
+                base, dest, source = conflicts[group]
+                for key in group:
+                    lines.append(
+                        f"  {key}: base={base.get(key, '(missing)')} "
+                        f"destination={dest.get(key, '(missing)')} "
+                        f"source={source.get(key, '(missing)')}"
+                    )
+            lines.append(f"Retry with --expect {tips} and one --resolve ID=CHOICE per "
+                         "conflicting feature. Choose source, destination, or delete.")
+            raise ValueError("\n".join(lines))
 
     def execute(self):
-        """Executers the merge command."""
-        vcm = self._citymodel
-        source_branch = self._source_branch
-        dest_branch = self._dest_branch
+        dest_path = store.branch_path(self._repo, self._dest_branch)
+        dest_id = store.get_commit_hash(dest_path)
+        if dest_id is None:
+            raise ValueError(f"Destination branch '{self._dest_branch}' has no commits "
+                             "or does not exist.")
 
-        source_version = vcm.versioning.get_version(source_branch)
-        dest_version = vcm.versioning.get_version(dest_branch)
+        branches = {dest_path: dest_id}
+        if store.is_commit_id(self._source):
+            source_id = self._source
+        else:
+            source_name = self._source.removeprefix("refs/heads/")
+            source_path = store.branch_path(self._repo, source_name)
+            source_id = dest_id if source_path == dest_path else store.get_commit_hash(source_path)
+            if source_id is None:
+                raise ValueError(f"Source branch '{source_name}' has no commits or does not exist.")
+            branches[source_path] = source_id
 
-        if source_version.name == dest_version.name:
-            print("This is the same version. Nothing to do here...")
-            return
+        tips = f"{source_id}:{dest_id}"
+        if self._resolutions and self._expected_tips is None:
+            raise ValueError("Conflict resolutions require --expect from the conflict report.")
+        if self._expected_tips is not None and self._expected_tips != tips:
+            raise ValueError("The merge tips differ from --expect. Rerun the merge to review "
+                             "the current tips before resolving conflicts.")
 
-        # Build a DAG that contains the two given refs
-        history = History(vcm)
-        history.add_versions(source_version.name)
-        history.add_versions(dest_version.name)
+        objects = self._repo / "objects"
+        dag, commits = graph.read_history(objects, (source_id, dest_id))
+        if source_id == dest_id or nx.has_path(dag, dest_id, source_id):
+            self._resolve_conflicts({}, {}, tips)
+            click.echo("Already up to date.")
+            return dest_id
 
-        dag = history.dag
+        if nx.has_path(dag, source_id, dest_id):
+            self._resolve_conflicts({}, {}, tips)
+            with store.checked_branches(branches):
+                store.replace_branch(dest_path, source_id)
+            click.echo(f"Fast-forwarded '{self._dest_branch}' to {source_id}.")
+            return source_id
 
-        if dest_version.name in nx.ancestors(dag, source_version.name):
-            print("{dest_ref} is earlier than {source_ref}! "
-                  "Can't do this.".format(dest_ref=dest_branch,
-                                          source_ref=source_branch))
-            return
+        base_id = self._merge_base(dag, source_id, dest_id)
+        base, dest, source = (store.read_tree(objects, commits[commit_id]["objects"])
+                              for commit_id in (base_id, dest_id, source_id))
+        merged, conflicts = self._merge_trees(base, dest, source)
+        self._resolve_conflicts(merged, conflicts, tips)
 
-        common_ancestor = nx.lowest_common_ancestor(dag,
-                                                    source_version.name,
-                                                    dest_version.name)
-
-        print("Common ancestor: {}".format(common_ancestor))
-
-        ancestor_version = vcm.versioning.get_version(common_ancestor)
-
-        diff = SimpleVersionDiff(ancestor_version, source_version)
-        source_changes = diff.compute()
-
-        diff = SimpleVersionDiff(ancestor_version, dest_version)
-        dest_changes = diff.compute()
-
-        source_ids_changed = (set(k for k in source_changes.changed)
-                              .union(set(k for k in source_changes.added))
-                              .union(set(k for k in source_changes.removed)))
-        dest_ids_changed = (set(k for k in dest_changes.changed)
-                            .union(set(k for k in dest_changes.added))
-                            .union(set(k for k in dest_changes.removed)))
-
-        # Compute candidate conflicts
-        conflicts = source_ids_changed.intersection(dest_ids_changed)
-
-        # Remove changes that aren't conflicts
-        both_changed = (set(k for k in source_changes.changed)
-                        .intersection(set(k for k in dest_changes.changed)))
-
-        resolved = {}
-        for co_id in both_changed:
-            common_obj = source_changes.changed[co_id]["source"].data
-            left_dest = source_changes.changed[co_id]["dest"].data
-            right_dest = dest_changes.changed[co_id]["dest"].data
-
-            left_diff = DeepDiff(common_obj, left_dest)
-            right_diff = DeepDiff(common_obj, right_dest)
-
-            if not self.is_conflict(left_diff, right_diff):
-                # print(f"Conflicts on {co_id} can be resolved...")
-                conflicts.remove(co_id)
-
-                delta = Delta(left_diff)
-                new_obj = common_obj + delta
-
-                delta = Delta(right_diff)
-                new_obj = new_obj + delta
-
-                new_versioned_obj = VersionedCityObject(cjm.CityObject(new_obj, name=co_id))
-                resolved[co_id] = new_versioned_obj
-
-        if len(conflicts) > 0:
-            print("There are conflicts!")
-
-            for c in conflicts:
-                print(f"- {c}")
-            print("Forgive me for not being able to resolve them right now...")
-            return
-
-        new_version = cjv.Version(vcm.versioning, {
-            "author": self._author,
-            "date": datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
-            "message": "Merge {} to {}".format(source_branch, dest_branch),
-            "parents": [source_version.name, dest_version.name],
-            "objects": {}
-        })
-
-        objects = (set(k for k in source_version.versioned_objects)
-                   .intersection(set(k for k in dest_version.versioned_objects)))
-
-        for obj in objects:
-            new_version.add_cityobject(obj)
-
-        for co_id, obj in source_changes.changed.items():
-            if not co_id in resolved:
-                new_version.add_cityobject(obj["dest"])
-        for co_id, obj in dest_changes.changed.items():
-            if not co_id in resolved:
-                new_version.add_cityobject(obj["dest"])
-        for obj in source_changes.added.values():
-            new_version.add_cityobject(obj)
-        for obj in dest_changes.added.values():
-            new_version.add_cityobject(obj)
-        
-        for obj in resolved.values():
-            new_version.add_cityobject(obj)
-
-        new_version.name = new_version.hash()
-        vcm.versioning.add_version(new_version)
-
-        if vcm.versioning.is_branch(dest_branch):
-            print("Moving {} to {}".format(dest_branch, new_version.name))
-            vcm.versioning.set_branch(dest_branch, new_version)
-
-        print("Saving to {0}...".format(self._output_file))
-        vcm.save(self._output_file)
+        author = self._author if self._author is not None else click.prompt("Provide your name")
+        with store.checked_branches(branches):
+            tree_id = store.write_object(objects, dict(sorted(merged.items())))
+            commit_id = store.write_object(objects, {
+                "objects": tree_id,
+                "parents": [dest_id, source_id],
+                "author": author,
+                "date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+                "message": f"Merge {self._source} into {self._dest_branch}",
+            })
+            store.replace_branch(dest_path, commit_id)
+        click.echo(f"Merged into '{self._dest_branch}' with commit {commit_id}.")
+        return commit_id
 
 
 class DiffCommand:
@@ -729,9 +740,9 @@ class DiffCommand:
 
         color = Fore.YELLOW
         reset = Style.RESET_ALL
-        print(f"Changes from {color}{source_id}{reset} to {color}{dest_id}{reset}")
+        click.echo(f"Changes from {color}{source_id}{reset} to {color}{dest_id}{reset}")
         if result.added or result.removed or result.changed:
             result.print()
         else:
-            print("No changes.")
+            click.echo("No changes.")
         return result

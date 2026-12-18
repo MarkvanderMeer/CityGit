@@ -123,3 +123,7 @@ I completed the change detection! I can run multiple commits and it correctly de
 == Wednesday 16-12
 
 I started cleaning my code, did a overhaul of the util function and make some more helper functions. I now succefully deal with temporary files and also not store files if exevution fails. Facing one more problem, which is that im using the mapping of new verion to define the if name's and and 'unchanged' building has a different id then in previous version. For tomorrow I'll first deal with fixing the error and then improve retrieving blobs.
+
+== Thursday 17-12
+
+I solved the problem from yesterday, so commiting is now done succesfully. Maybe I'll let AI rewrite it such that it is similar (with error checks and use of functions) than other commands. I asked AI to write cjv log, cjv branch, cjv switch, cjv diff and cjv tag. Cjv merge is next on the board. Generally today I wrote down some of the things I still need to work on for my thesis. Good day.

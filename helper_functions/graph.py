@@ -4,8 +4,8 @@ import networkx as nx
 
 from helper_functions.storing import read_commit
 
-def ordered_history(objects, tips):
-    """Return reachable commits with children before parents and newer dates first."""
+def read_history(objects, tips):
+    """Read the commit graph reachable from tips, with edges from child to parent."""
     pending = list(tips)
     commits = {}
     dag = nx.DiGraph()
@@ -19,14 +19,19 @@ def ordered_history(objects, tips):
         dag.add_node(commit_id)
         dag.add_edges_from((commit_id, parent) for parent in parents)
         pending.extend(parents)
+    if not nx.is_directed_acyclic_graph(dag):
+        raise ValueError("Commit history contains a cycle.")
+    return dag, commits
+
+
+def ordered_history(objects, tips):
+    """Return reachable commits with children before parents and newer dates first."""
+    dag, commits = read_history(objects, tips)
 
     dates = sorted(commits, key=lambda commit_id: commits[commit_id]["date"],
                    reverse=True)
     date_order = {commit_id: index for index, commit_id in enumerate(dates)}
-    try:
-        ordered = list(nx.lexicographical_topological_sort(dag, key=date_order.get))
-    except nx.NetworkXUnfeasible as error:
-        raise ValueError("Commit history contains a cycle.") from error
+    ordered = nx.lexicographical_topological_sort(dag, key=date_order.get)
     return [(commit_id, commits[commit_id]) for commit_id in ordered]
 
 

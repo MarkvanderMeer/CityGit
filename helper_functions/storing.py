@@ -4,7 +4,7 @@ import hashlib
 import re
 import shutil
 import zlib
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -121,19 +121,55 @@ def write_new_ref(path, object_id):
         path.hardlink_to(staged)
 
 
-def write_tag_object(objects, tag):
-    """Store an annotated tag in the object database and return its ID."""
-    tag_id = set_hash(tag)
-    path = set_dir(objects, tag_id)
+@contextmanager
+def lock_branch(path):
+    """Reserve a branch ref for an update or deletion."""
+    lock = path.with_name(f".{path.name}.lock")
+    try:
+        lock.touch(exist_ok=False)
+    except FileExistsError as error:
+        raise ValueError(f"Branch ref '{path}' is being updated.") from error
+    try:
+        yield
+    finally:
+        lock.unlink()
+
+
+@contextmanager
+def checked_branches(expected):
+    """Lock branch refs and verify they still point to the commits read by the caller."""
+    with ExitStack() as locks:
+        for path in sorted(expected):
+            locks.enter_context(lock_branch(path))
+            if get_commit_hash(path) != expected[path]:
+                raise ValueError(f"Branch ref '{path}' changed. Review the current tips and retry.")
+        yield
+
+
+def replace_branch(path, commit_id):
+    """Publish a complete ref while the caller holds its branch lock."""
+    with _staged_file(path, f"{commit_id}\n".encode("utf-8")) as staged:
+        staged.replace(path)
+
+
+def write_object(objects, data):
+    """Publish a content-addressed object and return its ID."""
+    object_id = set_hash(data)
+    path = set_dir(objects, object_id)
     if not path.exists():
-        data = compress_header(json.dumps(tag).encode("utf-8"))
-        with _staged_file(path, data) as staged:
+        compressed = compress_header(json.dumps(data).encode("utf-8"))
+        with _staged_file(path, compressed) as staged:
             try:
                 path.hardlink_to(staged)
             except FileExistsError:
                 # A concurrent write already published this content-addressed object.
                 pass
-    return tag_id
+    return object_id
+
+
+def write_tag_object(objects, tag):
+    """Store an annotated tag in the object database and return its ID."""
+    return write_object(objects, tag)
 
 
 @contextmanager
@@ -192,13 +228,18 @@ def resolve_ref(repository, ref):
         commit_id, _ = resolve_head(repository)
         return commit_id
 
-    if _commit_id.fullmatch(ref):
+    if is_commit_id(ref):
         return ref
 
     commit_id = _resolve_named_ref(repository, ref)
     if commit_id is None:
         raise ValueError(f"Unknown ref '{ref}'.")
     return commit_id
+
+
+def is_commit_id(value):
+    """Return whether a string has the form of a full commit ID."""
+    return _commit_id.fullmatch(value) is not None
 
 
 def _read_stored_object(objects, object_id, kind):
